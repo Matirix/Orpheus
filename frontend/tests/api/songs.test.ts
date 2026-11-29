@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchSong, listSongs, saveScore, saveSong } from '../../src/api/songs'
-import { SongLibrary } from '../../src/songs/library'
+import { SongLibrary, type LibraryEntry } from '../../src/songs/library'
 import { decodeMusicXML } from '../../src/songs/musicxml'
 import { parseMidi } from '../../src/songs/midi'
 import { normalizeSong } from '../../src/songs/model'
@@ -14,6 +14,16 @@ const SONG = testSong([{ midi: 60, startBeat: 0, beats: 1 }], 90)
 vi.mock('../../src/songs/midi', () => ({
   parseMidi: vi.fn(async () => testSong([], 120)),
 }))
+
+/** The menu without the built-in songs, which every listing starts with. */
+function served(entries: LibraryEntry[]): LibraryEntry[] {
+  return entries.filter((entry) => entry.kind !== 'builtin')
+}
+
+/** Requests for one song's bytes, as opposed to listings and saves. */
+function isSongGet([url, init]: [RequestInfo | URL, RequestInit?]): boolean {
+  return (init?.method ?? 'GET') === 'GET' && String(url).includes('/api/songs/')
+}
 
 describe('song client', () => {
   beforeEach(() => {
@@ -69,24 +79,116 @@ describe('song library', () => {
     vi.unstubAllGlobals()
   })
 
-  it('keys a long title the same way on every start', async () => {
-    const raw = 'Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)'
-    stubFetch(() =>
-      json([{ id: 'a', title: raw, created: null, kind: 'song' }])
-    )
+  it('uses ids with unique display names', async () => {
+    const server = songServer()
+    const fetchMock = stubFetch(server.handle)
+    const library = new SongLibrary()
 
-    expect(await new SongLibrary().list()).toEqual([
-      'Rick Astley - Never Gonna Give You Up (Official Video)',
+    const builtin = await library.saveSong('Ode to Joy', SONG)
+    const first = await library.saveSong('Mine', SONG)
+    const second = await library.saveSong('Mine', SONG)
+
+    expect(builtin.name).toBe('Ode to Joy (2)')
+    expect([first.name, second.name]).toEqual(['Mine', 'Mine (2)'])
+    // A later listing agrees with the names the saves returned.
+    expect(served(await library.list()).map((entry) => entry.name)).toEqual([
+      'Ode to Joy (2)',
+      'Mine',
+      'Mine (2)',
     ])
+
+    fetchMock.mockClear()
+    expect(await library.load(second.id)).toEqual(SONG)
+    const [url] = fetchMock.mock.calls[0] ?? []
+    expect(String(url)).toContain(`/api/songs/${second.id}`)
+    expect(String(url)).not.toContain('Mine')
+  })
+
+  it('shares and limits cached songs', async () => {
+    const server = songServer()
+    let failNext = false
+    const fetchMock = stubFetch(
+      (input) => {
+        if (failNext && String(input).includes('/api/songs/')) {
+          failNext = false
+          return json({ detail: 'Server is busy' }, 500)
+        }
+        return null
+      },
+      server.handle
+    )
+    const library = new SongLibrary()
+    const saved = []
+    for (let n = 0; n < 11; n += 1) saved.push(await library.saveSong(`Song ${n}`, SONG))
+    const [first, second] = saved
+
+    // Simultaneous loads share one request.
+    await Promise.all([library.load(first!.id), library.load(first!.id)])
+    expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(1)
+
+    // A failed load is not kept, so the retry fetches again.
+    failNext = true
+    await expect(library.load(second!.id)).rejects.toThrow('Could not load it (500).')
+    expect(await library.load(second!.id)).toEqual(SONG)
+    expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(3)
+
+    // Eleven songs in all: the first one was the least recently used, so it goes.
+    for (const entry of saved.slice(2)) await library.load(entry.id)
+    const before = fetchMock.mock.calls.filter(isSongGet).length
+    expect(await library.load(saved[10]!.id)).toEqual(SONG)
+    expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(before)
+    expect(await library.load(first!.id)).toEqual(SONG)
+    expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(before + 1)
+  })
+
+  it('does not restore an invalidated song', async () => {
+    const fetchMock = stubFetch(songServer().handle)
+    const library = new SongLibrary()
+    const saved = await library.saveSong('Stale', SONG)
+
+    const inFlight = library.load(saved.id)
+    library.invalidate(saved.id)
+    expect(await inFlight).toEqual(SONG)
+
+    expect(await library.load(saved.id)).toEqual(SONG)
+    expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(2)
+  })
+
+  it('keeps the newest valid library list', async () => {
+    let releaseOld: (res: Response) => void = () => {}
+    const oldReply = new Promise<Response>((resolve) => {
+      releaseOld = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(oldReply)
+        .mockResolvedValueOnce(json([{ id: 'new1', title: 'New', created: null, kind: 'song' }]))
+        .mockResolvedValueOnce(json({ detail: 'disk is full' }, 500))
+        .mockResolvedValueOnce(json(SONG))
+    )
+    const library = new SongLibrary()
+
+    const older = library.list()
+    const newer = library.list()
+    expect(served(await newer).map((entry) => entry.id)).toEqual(['new1'])
+
+    // The older listing arrives last, but it was read before the newer one.
+    releaseOld(json([{ id: 'old1', title: 'Old', created: null, kind: 'song' }]))
+    expect(served(await older).map((entry) => entry.id)).toEqual(['new1'])
+
+    // A failing listing keeps the index it had.
+    await expect(library.list()).rejects.toThrow('disk is full')
+    expect(await library.load('new1')).toEqual(SONG)
   })
 
   it('hands back a stored song exactly as it was saved', async () => {
     stubFetch(songServer().handle)
-    await saveSong('Mine', SONG)
     const library = new SongLibrary()
-    await library.list()
+    const saved = await library.saveSong('Mine', SONG)
 
-    expect(await library.load('Mine')).toEqual(SONG)
+    expect(await library.load(saved.id)).toEqual(SONG)
     expect(parseMidi).not.toHaveBeenCalled()
   })
 
@@ -102,9 +204,11 @@ describe('song library', () => {
           : null
     )
     const library = new SongLibrary()
-    expect(await library.list()).toEqual(['Transcribed'])
+    expect(served(await library.list())).toEqual([
+      { id: 'm1', name: 'Transcribed', kind: 'midi', draft: false },
+    ])
 
-    expect(await library.load('Transcribed')).toEqual(testSong([], 120))
+    expect(await library.load('m1')).toEqual(testSong([], 120))
     expect(parseMidi).toHaveBeenCalledTimes(1)
   })
 
@@ -125,7 +229,7 @@ describe('song library', () => {
     const library = new SongLibrary()
     await library.list()
 
-    const song = await library.load('Old')
+    const song = await library.load('old1')
 
     expect(song).toEqual(normalizeSong(old))
     expect(song?.version).toBe(2)
@@ -142,7 +246,7 @@ describe('song library', () => {
     )
     const library = new SongLibrary()
     await library.list()
-    await library.load('Raw')
+    await library.load('m2')
 
     expect(vi.mocked(parseMidi).mock.calls[0]?.[1]).toBe('transcription')
   })
@@ -150,12 +254,12 @@ describe('song library', () => {
   it('looks again before deciding a song is missing', async () => {
     const fetchMock = stubFetch(songServer().handle)
     const library = new SongLibrary()
-    expect(await library.list()).toEqual([])
+    expect(served(await library.list())).toEqual([])
 
     // Arrives after the listing, so only a second look can find it.
-    await saveSong('Appeared', SONG)
+    const id = await saveSong('Appeared', SONG)
 
-    expect(await library.load('Appeared')).toEqual(SONG)
+    expect(await library.load(id)).toEqual(SONG)
     const listed = fetchMock.mock.calls.filter(
       ([url]) => String(url).replace(/^https?:\/\/[^/]+/, '') === '/api/songs'
     )
@@ -173,7 +277,7 @@ describe('song library', () => {
     expect(localStorage.getItem('pl_songs')).toBeNull()
   })
 
-  it('skips a stored MIDI file it cannot parse', async () => {
+  it('fails only the stored MIDI file it cannot parse', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.mocked(parseMidi).mockRejectedValueOnce(new Error('Meter 33/4 is not supported'))
     stubFetch((input) => {
@@ -189,9 +293,12 @@ describe('song library', () => {
     const library = new SongLibrary()
     await library.list()
 
-    expect(await library.load('Bad')).toBeNull()
+    const failure = await library.load('bad').catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('That song could not be opened.')
+    expect((failure as Error).cause).toEqual(new Error('Meter 33/4 is not supported'))
     expect(warn).toHaveBeenCalledOnce()
-    expect(await library.load('Good')).toEqual(SONG)
+    expect(await library.load('good')).toEqual(SONG)
     warn.mockRestore()
   })
 
@@ -256,10 +363,13 @@ describe('song library', () => {
     )
 
     const library = new SongLibrary()
-    expect(await library.list()).toEqual([base, `${base} (2)`])
+    expect(served(await library.list()).map((entry) => entry.name)).toEqual([
+      base,
+      `${base} (2)`,
+    ])
     // The second one is the transcription, so it gets parsed rather than
     // handed back as it was stored.
-    expect(await library.load(`${base} (2)`)).toEqual(testSong([], 120))
+    expect(await library.load('yt')).toEqual(testSong([], 120))
   })
 
   it('saves under a number when the menu already has the name', async () => {
@@ -275,7 +385,12 @@ describe('song library', () => {
     const library = new SongLibrary()
     await library.list()
 
-    expect(await library.save('Taken', SONG)).toBe('Taken (2)')
+    expect(await library.saveSong('Taken', SONG)).toEqual({
+      id: 'song1',
+      name: 'Taken (2)',
+      kind: 'song',
+      draft: false,
+    })
     expect(server.titles()).toEqual(['Taken (2)'])
   })
 })
@@ -309,19 +424,20 @@ describe('score client', () => {
     stubFetch(server.handle)
     server.addDraft('Generated', XML)
     const library = new SongLibrary()
-    await library.saveScore('Uploaded', XML)
+    const uploaded = await library.saveScore('Uploaded', new Blob([XML]))
+    expect(uploaded).toEqual({ id: 'song2', name: 'Uploaded', kind: 'musicxml', draft: false })
     await library.list()
 
     expect(await listSongs()).toEqual([
       { id: 'song1', title: 'Generated', created: null, kind: 'musicxml', draft: true },
       { id: 'song2', title: 'Uploaded', created: null, kind: 'musicxml', draft: false },
     ])
-    const uploaded = await library.load('Uploaded')
-    expect(uploaded?.source).toBe('musicxml')
-    expect(uploaded?.draft).toBe(false)
-    expect(uploaded?.notation?.xml).toContain('score-partwise')
+    const uploadedSong = await library.load(uploaded.id)
+    expect(uploadedSong?.source).toBe('musicxml')
+    expect(uploadedSong?.draft).toBe(false)
+    expect(uploadedSong?.notation?.xml).toContain('score-partwise')
 
-    const generated = await library.load('Generated')
+    const generated = await library.load('song1')
     expect(generated?.draft).toBe(true)
     expect(generated?.source).toBe('transcription')
 
@@ -336,9 +452,21 @@ describe('score client', () => {
     )
     const wideLibrary = new SongLibrary()
     await wideLibrary.list()
-    const wideSong = await wideLibrary.load('Wide')
+    const wideSong = await wideLibrary.load('wide')
     expect(wideSong?.parts[0]?.notes[0]?.midi).toBe(60)
     expect(wideSong?.draft).toBe(false)
+  })
+
+  it('shows the MusicXML message for a score it cannot read', async () => {
+    const server = songServer()
+    stubFetch(server.handle)
+    server.addDraft('Timewise', '<score-timewise></score-timewise>')
+    const library = new SongLibrary()
+    const [row] = served(await library.list())
+
+    await expect(library.load(row!.id)).rejects.toThrow(
+      'Only score-partwise MusicXML is supported.'
+    )
   })
 
   it('sends UTF-16 score bytes unchanged and decodes them', async () => {

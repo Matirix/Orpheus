@@ -3,13 +3,12 @@
  *
  * The bytes go up as the raw body — the backend streams them off the request,
  * so there is no multipart and no extra dependency — and the job they create
- * is polled exactly like a YouTube conversion: same statuses, same messages,
- * the finished MIDI on the way back. See backend/app/jobs.py for the other
- * half.
+ * is polled exactly like a YouTube import: same statuses, same messages. See
+ * backend/app/jobs.py for the other half.
  */
 
 import { apiBase, bodyOf, serverMessage, unreachable } from './client'
-import { waitForJobMidi, type Conversion } from './youtube'
+import { waitForJob, type ImportedSong } from './youtube'
 
 /** What the file input offers for transcription; the backend checks again. */
 export const AUDIO_RE = /\.(wav|mp3)$/i
@@ -45,8 +44,8 @@ export async function transcribeAudio(
   file: File,
   onProgress: (message: string) => void,
   pollMs?: number
-): Promise<Conversion> {
+): Promise<ImportedSong> {
   const stem = file.name.replace(/\.[^.]+$/, '')
   const id = await startAudioJob(file, stem)
-  return waitForJobMidi(id, onProgress, pollMs, stem)
+  return waitForJob(id, onProgress, pollMs, stem)
 }
