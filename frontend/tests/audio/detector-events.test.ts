@@ -75,16 +75,18 @@ let nextFrame: number
 let detectors: BasicPitchDetector[]
 
 /** A model that reports one note at the frame holding the marker sample (value 1). */
-function markerModel(gate?: Promise<void>) {
+function markerModel(
+  gate?: Promise<void>,
+  round: (x: number) => number = Math.ceil
+) {
   return {
     load: vi.fn(async () => {}),
     run: vi.fn(async (samples: Float32Array): Promise<ModelOutput> => {
       if (gate) await gate
       const onsets = new Float32Array(MODEL_FRAMES * MODEL_PITCHES)
       const at = samples.indexOf(1)
-      // ceil: the frame starts at or after the marker, so it is not padding.
-      if (at >= 0)
-        onsets[Math.ceil(at / HOP) * MODEL_PITCHES + (MIDI - 21)] = 0.9
+      // ceil (the default): the frame starts at or after the marker, so it is not padding.
+      if (at >= 0) onsets[round(at / HOP) * MODEL_PITCHES + (MIDI - 21)] = 0.9
       return { frames: new Float32Array(MODEL_FRAMES * MODEL_PITCHES), onsets }
     }),
     dispose: vi.fn(),
@@ -164,6 +166,28 @@ describe('detector events', () => {
     // The note is on the frame that starts at or after the marker, within one frame.
     expect(events[0]!.time).toBeGreaterThanOrEqual(100 / RATE - 1e-9)
     expect(events[0]!.time).toBeLessThanOrEqual(100 / RATE + HOP / RATE)
+  })
+
+  it('keeps the first note after silence', async () => {
+    // Floor puts the peak before the strike, as the real model can.
+    const detector = makeDetector(markerModel(undefined, Math.floor))
+    const events: NoteOnEvent[] = []
+    detector.onEvent((e) => events.push(e))
+    const off = detector.onStarted(() => {
+      for (let i = 0; i < 20; i++) feedBatch(new Float32Array(512))
+      off()
+    })
+
+    await detector.start(context as unknown as AudioContext)
+    const strike = new Float32Array(512)
+    strike[0] = 1
+    feedBatch(strike)
+    for (let i = 0; i < 40; i++) {
+      feedBatch(new Float32Array(512))
+      await vi.advanceTimersByTimeAsync(23)
+    }
+
+    expect(events.map((e) => e.midi)).toEqual([MIDI])
   })
 
   it('sends events before progress', async () => {

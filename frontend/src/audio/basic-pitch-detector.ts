@@ -9,7 +9,7 @@ import {
   type Unsubscribe,
 } from './detector'
 import type { DetectionProgress, NoteOnEvent } from './events'
-import { EDGE_LAG_FRAMES, OnsetTracker } from './onset-tracker'
+import { EDGE_LAG_FRAMES, OVERLAP_S, OnsetTracker } from './onset-tracker'
 import {
   MODEL_FRAMES,
   MODEL_LOW_MIDI,
@@ -282,7 +282,12 @@ export class BasicPitchDetector implements NoteDetector {
         capture.silent = true
         this.sendNotes(new Set())
       }
-      this.publish(id, capture, capture.tracker.advanceSilence(snap.endTime))
+      // A new note's onset can be placed slightly before its first loud batch.
+      this.publish(
+        id,
+        capture,
+        capture.tracker.advanceSilence(snap.endTime - OVERLAP_S)
+      )
       setTimeout(() => void this.pass(id), IDLE_MS)
       return
     }
