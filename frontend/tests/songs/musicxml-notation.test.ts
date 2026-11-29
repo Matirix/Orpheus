@@ -175,6 +175,12 @@ describe('musicxml notation', () => {
     expect(ids).toHaveLength(5)
     expect(new Set(ids).size).toBe(ids.length)
     expect(parseChecked(xml).notation).toEqual(song.notation)
+
+    // A generated id must skip one that the file already uses.
+    const generated = parseChecked(
+      onePart(measure('1', attributes({ divisions: 1, time: '4/4' }) + '<direction id="orph-n0"/>' + note('C4', 4))),
+    )
+    expect(generated.parts[0]?.notes[0]?.symbolIds).toEqual(['orph-n1'])
   })
 
   it('keeps notation and links practice notes to it', () => {
@@ -248,6 +254,31 @@ describe('musicxml notation', () => {
       [64, 3.5, 3],
     ])
     expect(song.parts[1]?.notes.map((n) => n.startBeat)).toEqual([1])
+
+    // A first measure numbered "0" with no implicit flag is a pickup.
+    const pickup = parseChecked(
+      onePart(
+        measure('0', attributes({ divisions: 1, time: '4/4' }) + note('C4', 1)),
+        measure('1', note('D4', 4)),
+      ),
+    )
+    expect(pickup.measures.map((m) => m.beats)).toEqual([1, 4])
+    // Numbered from 1, the same short first measure keeps its full meter length.
+    const numbered = parseChecked(
+      onePart(
+        measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 1)),
+        measure('2', note('D4', 4)),
+      ),
+    )
+    expect(numbered.measures.map((m) => m.beats)).toEqual([4, 4])
+    // A measure longer than its meter keeps its real length, so the next one starts later.
+    const overfull = parseChecked(
+      onePart(
+        measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 6)),
+        measure('2', note('D4', 4)),
+      ),
+    )
+    expect(overfull.measures.map((m) => m.startBeat)).toEqual([0, 6])
   })
 
   it('joins ties without joining repeated passes', () => {
@@ -262,6 +293,36 @@ describe('musicxml notation', () => {
       ['orph-n1', 'orph-n2'],
     ])
     expect(c4.map((n) => n.startBeat)).toEqual([2, 10])
+
+    // The jump breaks the tie: the start in measure 2 never meets its stop in measure 3.
+    const jumped = parseChecked(
+      onePart(
+        measure('1', attributes({ divisions: 1, time: '4/4' }) + '<barline location="left"><repeat direction="forward"/></barline>' + note('E4', 4)),
+        measure(
+          '2',
+          '<barline location="left"><ending number="1" type="start">1.</ending></barline>' +
+            note('C4', 4, { tie: 'start' }) +
+            '<barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline>',
+        ),
+        measure(
+          '3',
+          '<barline location="left"><ending number="2" type="start">2.</ending></barline>' +
+            note('C4', 4, { tie: 'stop' }) +
+            '<barline location="right"><ending number="2" type="discontinue"/></barline>',
+        ),
+      ),
+    )
+    const jumpedC4 = jumped.parts[0]?.notes.filter((n) => n.midi === 60).map((n) => [n.startBeat, n.beats])
+    expect(jumpedC4).toEqual([[4, 4], [12, 4]])
+
+    // Ties written only as <notations><tied>, with no <tie> element.
+    const tiedInNotations = parseChecked(
+      onePart(
+        measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 4, { extra: '<notations><tied type="start"/></notations>' })),
+        measure('2', note('C4', 4, { extra: '<notations><tied type="stop"/></notations>' })),
+      ),
+    )
+    expect(tiedInNotations.parts[0]?.notes.map((n) => n.beats)).toEqual([8])
   })
 
   it('merges unisons only within one hand', () => {
@@ -356,6 +417,19 @@ describe('musicxml notation', () => {
       { beat: 0, bpm: 120 },
       { beat: 2, bpm: 120 },
     ])
+
+    // A sound tempo in the same direction wins over a metronome mark.
+    const both = parseChecked(
+      onePart(
+        measure(
+          '1',
+          attributes({ divisions: 1, time: '4/4' }) +
+            '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><sound tempo="100"/></direction>' +
+            note('C4', 4),
+        ),
+      ),
+    )
+    expect(both.tempos).toEqual([{ beat: 0, bpm: 100 }])
   })
 
   it('reports unsupported notation once', () => {
@@ -391,6 +465,31 @@ describe('musicxml notation', () => {
     expect(warnings.filter((w) => w.startsWith('A time signature with several'))).toHaveLength(1)
     expect(warnings.filter((w) => w.startsWith('A time signature could not'))).toHaveLength(1)
     expect(new Set(warnings).size).toBe(warnings.length)
+
+    // Each repeat warning appears once, from a score that causes it.
+    const repeatsDiffer = parseChecked(
+      score(
+        [
+          measure('1', attributes({ divisions: 1, time: '4/4' }) + '<barline location="right"><repeat direction="backward"/></barline>' + note('C4', 4)),
+          measure('1', attributes({ divisions: 1, time: '4/4' }) + note('D4', 4)),
+        ],
+        ['Piano', 'Other'],
+      ),
+    )
+    expect(repeatsDiffer.warnings.filter((w) => w.startsWith('The parts have different repeat'))).toHaveLength(1)
+    const longRepeats = parseChecked(
+      score([
+        Array.from({ length: 501 }, (_, i) =>
+          measure(
+            String(i + 1),
+            (i === 0 ? attributes({ divisions: 1, time: '4/4' }) : '') +
+              '<barline location="right"><repeat direction="backward" times="10"/></barline>' +
+              note('C4', 4),
+          ),
+        ).join(''),
+      ]),
+    )
+    expect(longRepeats.warnings.filter((w) => w.startsWith('The repeats make'))).toHaveLength(1)
   })
 
   it('rejects unsafe or unplayable files', () => {
@@ -447,6 +546,20 @@ describe('musicxml notation', () => {
       measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 4)),
     ]).replace('<score-partwise', '<!-- <!ENTITY x "y"> -->\n<score-partwise')
     expect(parseChecked(commented).parts[0]?.notes.length).toBe(1)
+  })
+
+  it('skips grace and cue notes without moving the position', () => {
+    const xml = onePart(
+      measure(
+        '1',
+        attributes({ divisions: 1, time: '4/4' }) +
+          '<note><grace/><pitch><step>C</step><octave>4</octave></pitch></note>' +
+          '<note><cue/><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration></note>' +
+          note('D4', 4),
+      ),
+    )
+    const notes = parseChecked(xml).parts[0]?.notes.map((n) => [n.midi, n.startBeat])
+    expect(notes).toEqual([[62, 0]])
   })
 
   it('plays the first and second endings in order', () => {
