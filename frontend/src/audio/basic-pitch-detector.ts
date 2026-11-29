@@ -26,7 +26,7 @@ registerProcessor("cap", Cap);
 `
 
 /** Adds cb to the set and returns the function that removes only that callback. */
-export function addListener<T>(set: Set<T>, cb: T): Unsubscribe {
+function addListener<T>(set: Set<T>, cb: T): Unsubscribe {
   set.add(cb)
   return () => {
     set.delete(cb)
