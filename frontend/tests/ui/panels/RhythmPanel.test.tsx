@@ -288,4 +288,26 @@ describe('RhythmPanel', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled())
     expect(reanalyze).not.toHaveBeenCalled()
   })
+  it('removes a hand change when it is undone', async () => {
+    vi.mocked(getRhythm).mockResolvedValue(
+      makeInfo({
+        corrections: { ...DEFAULTS, hands: { n5: 'left' } },
+        notes: NOTES.map((note) => (note.id === 'n5' ? { ...note, hand: 'left' as const } : note)),
+      })
+    )
+    render(<RhythmPanel {...panelProps('a')} />)
+    await screen.findByText('About 120 BPM, 4/4')
+
+    // n0 has no saved change: two clicks put it back, so Apply has nothing to save.
+    fireEvent.click(screen.getByRole('button', { name: 'C3, beat 1: left hand' }))
+    fireEvent.click(screen.getByRole('button', { name: 'C3, beat 1: right hand' }))
+    expect(apply()).toBeDisabled()
+
+    // n5 has a saved change to left: two clicks restore it, so Apply is still disabled.
+    fireEvent.click(screen.getByRole('button', { name: 'Next bar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next bar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'C4, beat 2: left hand' }))
+    fireEvent.click(screen.getByRole('button', { name: 'C4, beat 2: right hand' }))
+    expect(apply()).toBeDisabled()
+  })
 })

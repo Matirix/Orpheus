@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { getRhythm, reanalyze, saveRhythm } from '../../api/rhythm'
-import type { RhythmCorrections, RhythmInfo } from '../../api/rhythm'
+import type { RhythmCorrections, RhythmInfo, RhythmNote } from '../../api/rhythm'
 import { noteName } from '../../render/layout'
 import type { PanelProps } from './types'
 import './RhythmPanel.css'
@@ -41,6 +41,21 @@ function copyOf(corrections: RhythmCorrections): RhythmCorrections {
     grid: corrections.grid,
     hands: { ...corrections.hands },
   }
+}
+
+/** Moves a note to its other hand. Moving it back restores the saved correction, or none. */
+function toggleHand(
+  draft: RhythmCorrections,
+  note: RhythmNote,
+  saved: RhythmCorrections['hands']
+): RhythmCorrections {
+  const hand = (draft.hands[note.id] ?? note.hand) === 'left' ? 'right' : 'left'
+  const hands = { ...draft.hands }
+  const savedHand = saved[note.id]
+  if (hand !== note.hand) hands[note.id] = hand
+  else if (savedHand) hands[note.id] = savedHand
+  else delete hands[note.id]
+  return { ...draft, hands }
 }
 
 function sameMeter(a: Meter, b: Meter): boolean {
@@ -400,12 +415,7 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
                       type="button"
                       className="rhythm__button"
                       disabled={locked}
-                      onClick={() =>
-                        setDraft((d) => ({
-                          ...d,
-                          hands: { ...d.hands, [note.id]: (d.hands[note.id] ?? note.hand) === 'left' ? 'right' : 'left' },
-                        }))
-                      }
+                      onClick={() => setDraft((d) => toggleHand(d, note, info.corrections.hands))}
                     >
                       {`${noteName(note.midi)}, beat ${beatLabel(note.beat)}: ${hand} hand`}
                     </button>
