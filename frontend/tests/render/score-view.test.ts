@@ -206,8 +206,12 @@ describe('ScoreView', () => {
     expect(page?.querySelector('#glyph')).not.toBeNull()
     // Presentation attributes are read as CSS, so a url() there is removed too.
     expect(page?.querySelector('#pres-url')?.hasAttribute('fill')).toBe(false)
-    expect(page?.querySelector('#pres-escape')?.hasAttribute('fill')).toBe(false)
-    expect(page?.querySelector('#pres-local')?.getAttribute('fill')).toBe('url(#glyph)')
+    expect(page?.querySelector('#pres-escape')?.hasAttribute('fill')).toBe(
+      false
+    )
+    expect(page?.querySelector('#pres-local')?.getAttribute('fill')).toBe(
+      'url(#glyph)'
+    )
     expect(page?.querySelector('#curl1')).not.toBeNull()
   })
 
@@ -260,6 +264,25 @@ describe('ScoreView', () => {
     now = 4100 // the pause has ended
     view.update(3.5)
     expect(writes).toEqual([105, 455])
+
+    // The beat is still, as in Wait mode: each input pauses scrolling for three seconds, then the view returns.
+    for (const [index, type] of [
+      'pointerdown',
+      'touchstart',
+      'wheel',
+    ].entries()) {
+      const t = 10000 + index * 10000
+      now = t
+      const before = writes.length
+      scroll.dispatchEvent(new Event(type))
+      view.update(3.5)
+      now = t + 2999
+      view.update(3.5)
+      expect(writes.length).toBe(before)
+      now = t + 3000
+      view.update(3.5)
+      expect(writes.slice(before)).toEqual([455])
+    }
 
     // A new load resets the pause, so the score follows the cursor again at once.
     scroll.dispatchEvent(new Event('pointerdown'))

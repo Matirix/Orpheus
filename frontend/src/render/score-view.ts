@@ -208,9 +208,12 @@ export class ScoreView {
     const cursor = this.cursor
     if (!dom || !cursor) return
     const x = cursor.xAt(beat)
-    if (x === null || Math.abs(x - this.lastX) < MIN_MOVE_PX) return
-    this.lastX = x
-    dom.cursor.style.transform = `translateX(${x}px)`
+    if (x === null) return
+    // Only the cursor's transform is skipped for small moves. Scrolling must still run while the beat is still.
+    if (!(Math.abs(x - this.lastX) < MIN_MOVE_PX)) {
+      this.lastX = x
+      dom.cursor.style.transform = `translateX(${x}px)`
+    }
     if (performance.now() < this.pausedUntil) return
     const target = Math.max(0, x - this.visibleWidth * CURSOR_VIEW_FRACTION)
     if (Math.abs(target - this.lastScroll) < MIN_MOVE_PX) return
