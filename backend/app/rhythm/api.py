@@ -58,7 +58,7 @@ async def save_rhythm(song_id: str, request: Request) -> dict[str, object]:
 def _parse_corrections(body: bytes) -> Corrections:
     try:
         value = json.loads(body.decode("utf-8"))
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise HTTPException(status_code=400, detail=INVALID) from e
     try:
         return Corrections.from_json(value)

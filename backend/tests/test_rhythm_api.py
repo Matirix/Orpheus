@@ -117,6 +117,7 @@ def test_put_saves_and_rebuilds(song):
             "The bar line must be between 0 and 11.",
         ),
         ("PUT", b" " * (1024 * 1024 + 1), None, 413, None),
+        ("PUT", b"[" * 200000, None, 400, "The corrections are not valid."),
         ("PUT", json.dumps(FIXES).encode(), "missing", 404, "This song has no beat analysis."),
         ("GET", None, "missing", 404, "This song has no beat analysis."),
         ("PUT", json.dumps(FIXES).encode(), "damaged", 409, "The saved beat analysis is damaged."),
@@ -131,6 +132,7 @@ def test_put_saves_and_rebuilds(song):
         "no-analysis-get",
         "damaged-put",
         "damaged-get",
+        "deeply-nested",
     ],
 )
 def test_rejects_bad_rhythm_requests(song, method, body, damage, status, detail):
