@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +15,7 @@ from .config import (
     CA_PEM,
     DEV_ORIGIN_RE,
     MAX_JSON_BYTES,
+    MAX_SCORE_BYTES,
     MAX_UPLOAD_BYTES,
     YOUTUBE_RE,
 )
@@ -26,9 +28,18 @@ from .jobs import (
     start_upload,
 )
 from .security import OriginGuard, read_limited
-from .songs import MEDIA_TYPES, find_song, list_songs, save_song, validate_song
+from .songs import (
+    MEDIA_TYPES,
+    find_song,
+    list_songs,
+    save_score,
+    save_song,
+    validate_score,
+    validate_song,
+)
 
 logger = logging.getLogger(__name__)
+NO_SPACE = "The song could not be saved. Check the server's free space."
 
 app = FastAPI()
 
@@ -99,7 +110,8 @@ def get_song_endpoint(song_id: str):
     if found is None:
         raise HTTPException(status_code=404, detail="Song not found")
     path, kind = found
-    return FileResponse(path, media_type=MEDIA_TYPES[kind])
+    # A score can be rebuilt under the same id, so a cached copy would go stale.
+    return FileResponse(path, media_type=MEDIA_TYPES[kind], headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/songs")
@@ -112,7 +124,28 @@ async def save_song_endpoint(request: Request, title: str = Query(..., min_lengt
         raise HTTPException(status_code=400, detail="That is not a song.")
     if not validate_song(song):
         raise HTTPException(status_code=400, detail="That is not a song.")
-    return {"id": save_song(title, song)}
+    try:
+        return {"id": save_song(title, song)}
+    except OSError:
+        logger.exception("Could not save the song %r", title)
+        raise HTTPException(status_code=507, detail=NO_SPACE)
+
+
+@app.post("/api/scores")
+async def save_score_endpoint(
+    request: Request, title: str = Query(..., min_length=1, max_length=200)
+):
+    """Store an uploaded MusicXML score exactly as it was sent."""
+    if not title.strip():
+        raise HTTPException(status_code=400, detail="Give the score a title.")
+    content = await read_limited(request, MAX_SCORE_BYTES)
+    if not validate_score(content):
+        raise HTTPException(status_code=400, detail="That is not a supported MusicXML file.")
+    try:
+        return {"id": await run_in_threadpool(save_score, title, content)}
+    except OSError:
+        logger.exception("Could not save the score %r", title)
+        raise HTTPException(status_code=507, detail=NO_SPACE)
 
 
 @app.get("/ca.pem")

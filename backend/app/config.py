@@ -20,3 +20,4 @@ YOUTUBE_RE = r"^https?://((www|m|music)\.)?(youtube\.com|youtu\.be)/.*$"
 DEV_ORIGIN_RE = r"^http://(localhost|127\.0\.0\.1):51\d{2}$"
 MAX_ACTIVE_JOBS = 3
 MAX_JSON_BYTES = 20 * 1024 * 1024
+MAX_SCORE_BYTES = 5 * 1024 * 1024
