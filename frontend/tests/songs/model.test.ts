@@ -178,6 +178,19 @@ describe('song model', () => {
     expect(normalizeSong({ bpm: 120, bar: 4, parts: [longV1(20003)] })).toBeNull()
   })
 
+  it('rejects a saved song with 5001 measures in its list', () => {
+    const saved = (length: number) => ({
+      ...JSON.parse(JSON.stringify(sustained(4))),
+      measures: Array.from({ length }, (_, i) => ({
+        number: String(i + 1),
+        startBeat: i * 4,
+        beats: 4,
+      })),
+    })
+    expect(normalizeSong(saved(5000))).not.toBeNull()
+    expect(normalizeSong(saved(5001))).toBeNull()
+  })
+
   it('accepts a song of 5000 measures', () => {
     expect(sustained(20000).measures).toHaveLength(5000)
     expect(normalizeSong(JSON.parse(JSON.stringify(sustained(20000))))).not.toBeNull()

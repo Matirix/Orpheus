@@ -239,6 +239,7 @@ function isTempoList(list: unknown): boolean {
 function isMeasureList(list: unknown): boolean {
   return (
     Array.isArray(list) &&
+    list.length <= MAX_MEASURES &&
     list.every((m: unknown) => {
       if (!isRecord(m)) return false
       const { number, startBeat, beats } = m
