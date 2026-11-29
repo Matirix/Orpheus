@@ -5,7 +5,7 @@ import pytest
 
 from backend.app import store
 from backend.app.rhythm import service
-from backend.app.rhythm.types import BeatTrack, Corrections, RhythmError
+from backend.app.rhythm.types import BeatTrack, Corrections, Meter, RhythmError
 from backend.tests.rhythm_helpers import perform, write_midi
 
 SCORE = [(1 + i * 0.5, 0.5, 60 + (i % 5) * 2) for i in range(16)]
@@ -138,3 +138,25 @@ def test_valid_corrections_round_trip():
         "hands": {"n0": "left", "n12": "right"},
     }
     assert Corrections.from_json(value).to_json() == value
+
+
+def test_note_ids_survive_rebuilds():
+    notes = perform(SCORE, 120)
+    base = service.build(notes, TRACK, Corrections())
+    ids = sorted(row["id"] for row in base.info["notes"])
+    changes = [
+        Corrections(tempo_factor=2),
+        Corrections(tempo_factor=0.5),
+        Corrections(downbeat_shift=1),
+        Corrections(meter=Meter(3, 4)),
+        Corrections(grid="triplet"),
+        Corrections(hands={"n3": "left"}),
+    ]
+
+    for corrections in changes:
+        info = service.build(notes, TRACK, corrections).info
+        assert sorted(row["id"] for row in info["notes"]) == ids
+    hands = {
+        row["id"]: row["hand"] for row in service.build(notes, TRACK, changes[-1]).info["notes"]
+    }
+    assert hands["n3"] == "left"

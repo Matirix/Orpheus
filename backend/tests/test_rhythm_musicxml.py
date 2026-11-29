@@ -315,3 +315,50 @@ def test_only_the_first_chord_pitch_has_tuplet_marks():
     notes = {n.get("id"): n for n in root.findall("part/measure/note")}
     assert len(notes["a"].findall("notations/tuplet")) == 2
     assert notes["b"].find("notations") is None
+
+
+def test_triplet_groups_are_complete():
+    # Beat 2 is a triplet: a quarter-triplet note, then an eighth-triplet piece of a note
+    # tied into beat 3. Beat 1 is a straight rest.
+    notes = [
+        ScoreNote(PerfNote(0, 0.0, 0.1, 60, 80), start=24, release=32),
+        ScoreNote(PerfNote(1, 0.0, 0.1, 62, 80), start=40, release=60),
+    ]
+    grid = BeatGrid(
+        times=tuple(i * 0.5 for i in range(16)),
+        bar_offset=0,
+        meter=Meter(4, 4),
+        meter_confident=True,
+        median_interval=0.5,
+    )
+    score = notate(Quantized(notes, frozenset({1}), 0), grid)
+    measure = _parse(score).find("part/measure")
+
+    _check_positions(measure, 96)
+    triplets = [
+        note
+        for note in measure.findall("note")
+        if note.findtext("voice") == "1"
+        and note.findtext("staff") == "1"
+        and note.find("time-modification") is not None
+    ]
+    assert [note.findtext("duration") for note in triplets] == ["16", "8"]
+    assert [note.findtext("type") for note in triplets] == ["quarter", "eighth"]
+    for note in triplets:
+        assert note.findtext("time-modification/actual-notes") == "3"
+        assert note.findtext("time-modification/normal-notes") == "2"
+    first, last = triplets
+    assert [t.get("type") for t in first.findall("notations/tuplet")] == ["start"]
+    assert [t.get("type") for t in last.findall("notations/tuplet")] == ["stop"]
+    assert [t.get("type") for t in last.findall("notations/tied")] == ["start"]
+    tied_into = [
+        note
+        for note in measure.findall("note")
+        if note.findtext("voice") == "1"
+        and note.findtext("staff") == "1"
+        and note.find("time-modification") is None
+        and note.find("rest") is None
+        and note.findtext("duration") == "12"
+    ]
+    assert len(tied_into) == 1
+    assert [t.get("type") for t in tied_into[0].findall("notations/tied")] == ["stop"]

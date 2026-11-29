@@ -232,3 +232,69 @@ def test_gaps_repeats_and_held_notes_are_written_as_played():
     held = right_symbols([_note(0, 0, 60, midi=62), _note(1, 24, 48, midi=64)])
     assert (held[0].start, held[0].duration) == (0, 24)
     assert not held[0].pitches[0].tie_start
+
+
+@pytest.mark.parametrize(
+    ("notes", "held"),
+    [
+        # A bass note held through three later notes, all a fifth or more higher.
+        (
+            [
+                _note(0, 0, 96, 36, "left"),
+                _note(1, 24, 30, 48, "left"),
+                _note(2, 48, 54, 52, "left"),
+                _note(3, 72, 78, 50, "left"),
+            ],
+            {"n0"},
+        ),
+        # Released before the next bass note comes back: not a hold.
+        (
+            [
+                _note(0, 0, 40, 36, "left"),
+                _note(1, 24, 30, 48, "left"),
+                _note(2, 48, 54, 52, "left"),
+                _note(3, 72, 78, 50, "left"),
+            ],
+            set(),
+        ),
+        # The note under it is only 4 semitones higher.
+        (
+            [
+                _note(0, 0, 96, 36, "left"),
+                _note(1, 24, 30, 40, "left"),
+                _note(2, 48, 54, 52, "left"),
+                _note(3, 72, 78, 50, "left"),
+            ],
+            set(),
+        ),
+        # The same note in the right hand stays in voice 1.
+        (
+            [
+                _note(0, 0, 96, 36, "right"),
+                _note(1, 24, 30, 48, "right"),
+                _note(2, 48, 54, 52, "right"),
+                _note(3, 72, 78, 50, "right"),
+            ],
+            set(),
+        ),
+    ],
+    ids=["held", "short", "too-close", "right-hand"],
+)
+def test_adds_only_clear_bass_holds(notes, held):
+    score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+
+    held_ids = {
+        p.note_id
+        for line in score.voices
+        if line.voice == 2
+        for s in line.symbols
+        for p in s.pitches
+    }
+    assert held_ids == held
+    for line in score.voices:
+        if line.voice == 1:
+            cursor = 0
+            for symbol in line.symbols:
+                assert symbol.start == cursor
+                cursor += symbol.duration
+            assert cursor == score.bars * 96
