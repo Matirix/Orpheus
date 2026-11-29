@@ -237,7 +237,7 @@ describe('expected-note core', () => {
     }
   })
 
-  it('detects chords and expected octaves at 44.1 and 48 kHz', () => {
+  it('detects chords and expected octaves', () => {
     // Full-level notes; each chord is scaled so its peak stays below 0.5.
     const chords = [
       [60, 64, 67],

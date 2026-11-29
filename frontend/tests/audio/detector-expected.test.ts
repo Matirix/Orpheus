@@ -320,7 +320,7 @@ describe('expected-note detection in the detector', () => {
     [88200, false],
     [96000, false],
   ])(
-    'provisional feedback at %i Hz: expected worklet loaded is %s',
+    'skips provisional feedback above 48 kHz (%i Hz, loaded: %s)',
     async (rate, loads) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       FakeWorkletNode.instances = []
