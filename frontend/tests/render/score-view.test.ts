@@ -294,6 +294,10 @@ describe('ScoreView', () => {
   it('updates only changed note states', async () => {
     const view = new ScoreView(() => Promise.resolve(engraverFor()))
     const container = mountView(view)
+    // Missed notes need dashes that show at any zoom, not only colour (lengths are engraver units).
+    expect(container.querySelector('style')?.textContent).toContain(
+      'stroke-width: 40; stroke-dasharray: 90 60'
+    )
     await view.load(
       songOf('a1,a2,b1,c1', [
         noteAt(0, ['a1', 'a2']),

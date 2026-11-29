@@ -30,7 +30,7 @@ const MOUNT_FIRST = 'Mount the score before loading it.'
 const NOT_MATCHED = "The score's notes could not be matched."
 const FAILED = 'The score could not be displayed.'
 
-// Colours and the missed dashes are in CSS so they do not depend on layout.
+// Colours and the missed dashes are in CSS so they do not depend on layout. Dash and stroke lengths are in the engraver's units, not pixels.
 const CSS = `
 .score-scroll { position: relative; overflow-x: auto; overflow-y: hidden; }
 .score-page { position: relative; width: max-content; }
@@ -39,7 +39,7 @@ const CSS = `
 .score-page [data-state='provisional'] { opacity: 0.5; }
 .score-page [data-state='provisional'], .score-page [data-state='provisional'] * { color: #7c3aed; fill: #7c3aed; stroke: #7c3aed; }
 .score-page [data-state='hit'], .score-page [data-state='hit'] * { color: #15803d; fill: #15803d; stroke: #15803d; }
-.score-page [data-state='missed'], .score-page [data-state='missed'] * { color: #b91c1c; fill: #b91c1c; stroke: #b91c1c; stroke-dasharray: 3 2; }
+.score-page [data-state='missed'], .score-page [data-state='missed'] * { color: #b91c1c; fill: #b91c1c; stroke: #b91c1c; stroke-width: 40; stroke-dasharray: 90 60; }
 .score-page [data-state='muted'], .score-page [data-state='muted'] * { color: #9ca3af; fill: #9ca3af; stroke: #9ca3af; }
 `
 
