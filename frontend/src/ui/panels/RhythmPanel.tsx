@@ -295,7 +295,9 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
   }
 
   if (!info) return null
-  const meter = draft.meter ?? info.meter
+  // Until the server rebuilds the score, Detect is shown as 4/4, the server's fallback.
+  const meter =
+    draft.meter ?? (info.corrections.meter === null ? info.meter : { numerator: 4, denominator: 4 })
   const beats = beatsPerBar(meter)
   const compound = meter.denominator === 8
   const barCount = info.notes.reduce((max, note) => Math.max(max, note.bar + 1), 0)

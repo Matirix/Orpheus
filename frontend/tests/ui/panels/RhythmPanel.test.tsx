@@ -333,4 +333,17 @@ describe('RhythmPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next bar' }))
     expect(screen.getByLabelText('Bar')).toHaveValue(26)
   })
+  it('enables the rhythm control after choosing Detect', async () => {
+    const sixEight = { numerator: 6, denominator: 8 }
+    vi.mocked(getRhythm).mockResolvedValue(
+      makeInfo({ meter: sixEight, corrections: { ...DEFAULTS, meter: sixEight } })
+    )
+    render(<RhythmPanel {...panelProps('a')} />)
+    await screen.findByText('About 120 BPM, 6/8')
+    expect(screen.getByLabelText('Rhythm')).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('Time signature'), { target: { value: 'detect' } })
+
+    expect(screen.getByLabelText('Rhythm')).toBeEnabled()
+  })
 })
