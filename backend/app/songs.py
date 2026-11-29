@@ -110,9 +110,21 @@ def save_song(title: str, song: dict[str, Any]) -> str:
 
 
 def validate_song(song: Any) -> bool:
-    """Whether this is a song the player can actually be handed."""
+    """Whether this is a song the player can actually be handed.
+
+    v1 has no "version"; v2 is the current format. The browser checks the rest.
+    """
     if not isinstance(song, dict):
         return False
     if not isinstance(song.get("parts"), list):
         return False
-    return isinstance(song.get("bpm"), (int, float)) and isinstance(song.get("bar"), (int, float))
+    if "version" not in song:
+        return isinstance(song.get("bpm"), (int, float)) and isinstance(
+            song.get("bar"), (int, float)
+        )
+    if song["version"] != 2:
+        return False
+    bpm = song.get("bpm")
+    # A bool is an int in Python, but it is not a tempo.
+    is_number = isinstance(bpm, (int, float)) and not isinstance(bpm, bool)
+    return is_number and bpm > 0 and isinstance(song.get("meters"), list) and bool(song["meters"])
