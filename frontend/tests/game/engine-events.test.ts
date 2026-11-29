@@ -389,7 +389,6 @@ describe('wait mode display', () => {
     expect(position()).toBeCloseTo(-Math.exp(-2.5), 3)
   })
 })
-
 describe('uncertain and extra notes', () => {
   const modes = ['timed', 'wait'] as const
 
