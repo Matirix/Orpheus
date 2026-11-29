@@ -1,8 +1,10 @@
 import itertools
+import xml.etree.ElementTree as ET
 
 import pytest
 
 from backend.app.rhythm import notation
+from backend.app.rhythm.musicxml import write_musicxml
 from backend.app.rhythm.notation import Symbol, SymbolPitch, Timeline
 from backend.app.rhythm.types import (
     ALLOWED_METERS,
@@ -12,6 +14,7 @@ from backend.app.rhythm.types import (
     Quantized,
     ScoreNote,
 )
+from backend.tests.test_rhythm_musicxml import _check_positions
 
 NORMAL_LENGTHS = {96, 72, 48, 36, 24, 18, 12, 6}
 
@@ -325,3 +328,56 @@ def test_held_bass_leaves_a_rest_in_the_main_voice():
         (0, 96, "n0"),
         (96, 96, "n4"),
     ]
+
+
+HOLD_CASES = [
+    # Released less than one beat after the next group.
+    ([(0, 0, 30, 36), (1, 12, 18, 48), (2, 24, 27, 52)], []),
+    # Only one later group.
+    ([(0, 0, 96, 36), (1, 48, 96, 48)], []),
+    # The later groups are in the next bar.
+    ([(0, 0, 24, 60), (1, 72, 168, 36), (2, 96, 120, 48), (3, 120, 144, 52)], []),
+    # The next candidate leaves too few groups for n0.
+    ([(0, 0, 96, 36), (1, 24, 30, 48), (2, 48, 96, 43), (3, 72, 78, 52), (4, 84, 90, 52)],
+     [(48, 48, "n2")]),
+    # Each held note ends at the next held note.
+    ([(0, 0, 96, 36), (1, 12, 18, 48), (2, 24, 30, 48), (3, 48, 96, 43), (4, 60, 66, 52),
+      (5, 72, 78, 52)],
+     [(0, 48, "n0"), (48, 48, "n3")]),
+    # A held note ends at its release.
+    ([(0, 0, 78, 36), (1, 24, 30, 48), (2, 48, 54, 52)], [(0, 72, "n0"), (72, 6, "n0t1")]),
+    # A held note ends at the barline.
+    ([(0, 0, 150, 36), (1, 24, 30, 48), (2, 48, 54, 52)], [(0, 96, "n0")]),
+]
+
+
+@pytest.mark.parametrize(("raw", "expected"), HOLD_CASES)
+def test_bass_hold_rules(raw, expected):
+    notes = [_note(index, start, release, midi, "left") for index, start, release, midi in raw]
+    score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+
+    voice2 = [line for line in score.voices if line.hand == "left" and line.voice == 2]
+    symbols = voice2[0].symbols if voice2 else []
+    assert [(s.start, s.duration, s.pitches[0].symbol_id) for s in symbols] == expected
+
+    first_ids = [
+        pitch.symbol_id
+        for line in score.voices
+        for symbol in line.symbols
+        for pitch in symbol.pitches
+        if "t" not in pitch.symbol_id
+    ]
+    assert sorted(first_ids) == sorted(f"n{index}" for index in range(len(notes)))
+
+    root = ET.fromstring(write_musicxml(score))
+    for measure in root.findall("part/measure"):
+        totals: dict[str, int] = {}
+        for child in measure:
+            if child.tag not in ("note", "forward"):
+                continue
+            if child.tag == "note" and child.find("chord") is not None:
+                continue
+            voice = child.findtext("voice")
+            totals[voice] = totals.get(voice, 0) + int(child.findtext("duration"))
+        assert all(total == 96 for total in totals.values()), totals
+        _check_positions(measure, 96)
