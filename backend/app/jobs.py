@@ -10,11 +10,12 @@ from typing import Any
 
 from .config import MAX_ACTIVE_JOBS, MAX_MINUTES, WORK_DIR
 from .rhythm.beats import track_beats
-from .rhythm.service import ANALYSIS, SCORE, rebuild
-from .rhythm.types import Corrections
-from .store import SIDECAR, write_json
+from .rhythm.service import ANALYSIS, MIDI, SCORE, load_analysis, rebuild
+from .rhythm.types import Corrections, RhythmError
+from .store import SIDECAR, read_json, write_json
+from .store import folder as song_folder
 from .transcribe import check_duration, transcribe
-from .youtube import download_audio
+from .youtube import download_audio, validate_youtube_url
 
 jobs: dict[str, dict[str, Any]] = {}
 transcribe_lock = threading.Lock()
@@ -29,6 +30,15 @@ logger = logging.getLogger(__name__)
 
 class TooManyJobs(Exception):
     """Every conversion slot is already in use."""
+
+
+class JobConflict(Exception):
+    """The song cannot be analysed now. The message can be shown to the user."""
+
+
+# One lock per song for saving its rhythm: corrections and reanalysis must not interleave.
+_song_locks: dict[str, threading.Lock] = {}
+_song_locks_guard = threading.Lock()
 
 
 def create_job(url: str, model: str = "piano", start: float = 0, end: float = 0) -> str:
@@ -143,7 +153,7 @@ def _update(job_id: str, **fields: Any) -> None:
 
     Everything a job knows lives in this dict, which dies with the process —
     so each change is also written to work/<id>/job.json, the only record that
-    outlives the server.
+    outlives the server. A job with `persist` False is never written.
     """
     with sidecar_lock:
         with jobs_lock:
@@ -152,7 +162,9 @@ def _update(job_id: str, **fields: Any) -> None:
                 return
             job.update(fields)
             snapshot = dict(job)
-        _write_sidecar(job_id, snapshot)
+            persist = job.get("persist", True)
+        if persist:
+            _write_sidecar(job_id, snapshot)
 
 
 def _write_sidecar(job_id: str, job: dict[str, Any]) -> None:
@@ -251,3 +263,89 @@ def _drop_audio(work: Path) -> None:
                 f.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def song_lock(song_id: str) -> threading.Lock:
+    with _song_locks_guard:
+        lock = _song_locks.get(song_id)
+        if lock is None:
+            lock = _song_locks[song_id] = threading.Lock()
+        return lock
+
+
+def is_analysing(song_id: str) -> bool:
+    with jobs_lock:
+        job = jobs.get(song_id)
+        return job is not None and job.get("status") in ACTIVE_STATUSES
+
+
+def start_reanalyze(song_id: str) -> str:
+    """Download the song's audio again and find its beats. Returns the job id, the song id."""
+    folder = song_folder(song_id)
+    if folder is None:
+        raise FileNotFoundError(song_id)
+    record = read_json(folder / SIDECAR) or {}
+    url = record.get("url")
+    if not (folder / MIDI).is_file() or not isinstance(url, str) or not validate_youtube_url(url):
+        raise JobConflict("This song's original link is not available.")
+    with jobs_lock:
+        current = jobs.get(song_id)
+        if current is not None and current.get("status") in ACTIVE_STATUSES:
+            raise JobConflict("This song is already being analysed.")
+        _add_job(
+            song_id,
+            {
+                "status": "queued",
+                "message": "Queued",
+                "title": record.get("title"),
+                "midi": None,
+                "url": url,
+                "model": record.get("model") or "piano",
+                "start": record.get("start", 0),
+                "end": record.get("end", 0),
+                "created": record.get("created"),
+                "draft": record.get("draft", False),
+                "persist": False,
+            },
+        )
+    _start_worker(song_id, _reanalyze, (song_id, folder, url), folder)
+    return song_id
+
+
+def _reanalyze(song_id: str, folder: Path, url: str) -> None:
+    """Find the beats again. Only a success changes the song's saved files."""
+    job = get_job(song_id) or {}
+    start = job.get("start") or 0
+    end = job.get("end") or 0
+    temp = folder / f".analysis-{uuid.uuid4().hex[:8]}"
+    try:
+        temp.mkdir()
+        _update(song_id, status="running", message="Downloading audio...")
+        audio, _title = download_audio(url, temp)
+        _update(song_id, message="Finding the beat...")
+        with transcribe_lock:
+            track = track_beats(audio, start, end)
+        with song_lock(song_id):
+            rebuild(folder, track, _saved_corrections(folder))
+        _update(
+            song_id,
+            persist=True,
+            status="done",
+            message="Done",
+            draft=True,
+            midi=str(folder / MIDI),
+        )
+    except Exception as e:
+        logger.exception("Reanalysis of song %s failed", song_id)
+        _update(song_id, status="error", message=str(e))
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def _saved_corrections(folder: Path) -> Corrections:
+    """The corrections the user last saved, or the defaults if there are none or they are damaged."""
+    try:
+        loaded = load_analysis(folder)
+    except RhythmError:
+        return Corrections()
+    return loaded[1] if loaded is not None else Corrections()

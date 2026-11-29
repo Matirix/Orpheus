@@ -27,6 +27,7 @@ from .jobs import (
     prepare_upload,
     start_upload,
 )
+from .rhythm.api import router as rhythm_router
 from .security import OriginGuard, read_limited
 from .songs import (
     MEDIA_TYPES,
@@ -195,6 +196,8 @@ async def upload_audio(
         raise
     return {"id": job_id}
 
+
+app.include_router(rhythm_router)
 
 frontend_dist = APP_DIR / "frontend" / "dist"
 if frontend_dist.exists():
