@@ -127,6 +127,10 @@ describe('piano samples', () => {
     expect(result.sampled).toBe(false)
     expect(result.error).toBe('404')
     expect(vi.getTimerCount()).toBe(0)
+    expect(sampler.dispose).toHaveBeenCalledOnce()
+    // A second error from the same sampler must not free it again.
+    sampler.options.onerror(new Error('another 404'))
+    expect(sampler.dispose).toHaveBeenCalledOnce()
   })
 
   it('falls back after eight seconds', async () => {
