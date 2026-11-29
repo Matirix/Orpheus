@@ -6,9 +6,10 @@
  * start and depends on nothing kept in the browser.
  */
 
-import { fetchSong, listSongs, saveSong, type SongRow } from '../api/songs'
+import { fetchSong, listSongs, saveScore, saveSong, type SongRow } from '../api/songs'
 import { normalizeSong } from './model'
 import { parseMidi } from './midi'
+import { decodeMusicXML, parseMusicXML } from './musicxml'
 import type { Song } from './types'
 
 const LEGACY_KEY = 'pl_songs'
@@ -80,6 +81,16 @@ export class SongLibrary {
       if (!row) return null
     }
     const res = await fetchSong(row.id)
+    if (row.kind === 'musicxml') {
+      try {
+        const song = parseMusicXML(decodeMusicXML(await res.arrayBuffer()))
+        return { ...song, draft: row.draft, source: row.draft ? 'transcription' : song.source }
+      } catch (err) {
+        // Same as a bad MIDI file: one bad score must not hide the rest of the menu.
+        console.warn(`Could not open "${name}"`, err)
+        return null
+      }
+    }
     // Uploaded MIDI is stored as a song, so every raw MIDI row is a transcription.
     if (row.kind === 'midi') {
       const buffer = await res.arrayBuffer()
@@ -99,7 +110,15 @@ export class SongLibrary {
   async save(name: string, song: Song): Promise<string> {
     const key = this.unique(name)
     const id = await saveSong(key, song)
-    this.index.set(key, { id, title: key, kind: 'song', created: null })
+    this.index.set(key, { id, title: key, kind: 'song', created: null, draft: false })
+    return key
+  }
+
+  /** Stores an uploaded MusicXML file under a free name, like save(). */
+  async saveScore(name: string, xml: string | Blob): Promise<string> {
+    const key = this.unique(name)
+    const id = await saveScore(key, xml)
+    this.index.set(key, { id, title: key, kind: 'musicxml', created: null, draft: false })
     return key
   }
 

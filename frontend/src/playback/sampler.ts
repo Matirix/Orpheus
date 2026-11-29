@@ -1,9 +1,11 @@
+import type { Sampler } from 'tone'
 import type { PianoVoice } from './clock'
 
-const SALAMANDER_BASE_URL = 'https://tonejs.github.io/audio/salamander/'
+// The samples are served by Orpheus itself, so Listen does not need another website.
+const SALAMANDER_BASE_URL = '/samples/salamander/'
 const LOAD_TIMEOUT_MS = 8000
 
-function salamanderUrls(): Record<string, string> {
+export function salamanderUrls(): Record<string, string> {
   const urls: Record<string, string> = { A0: 'A0.mp3', C8: 'C8.mp3' }
   for (let o = 1; o <= 7; o++) {
     for (const [note, sample] of [
@@ -33,36 +35,58 @@ export interface VoiceLoadResult {
 export async function loadVoice(): Promise<VoiceLoadResult> {
   const Tone = await import('tone')
   let timer: ReturnType<typeof setTimeout> | undefined
+  let sampler: Sampler | undefined
+  let ended = false // loading has finished, with or without success
+  let abandoned = false // the caller has moved on to the synth
+  let disposed = false
+
+  const release = (): void => {
+    if (disposed || !sampler) return
+    disposed = true
+    try {
+      sampler.dispose()
+    } catch (err) {
+      console.warn('Could not free the unused piano samples', err)
+    }
+  }
+
   try {
     const voice = await Promise.race([
-      new Promise<PianoVoice>((resolve) => {
-        // The sampler has to exist before onload fires, so capture it in a
-        // holder rather than a `let` that onload would close over.
-        const holder: { voice?: PianoVoice } = {}
-        holder.voice = new Tone.Sampler({
+      new Promise<Sampler>((resolve, reject) => {
+        // The sampler has to exist before onload fires, so the callbacks read it from `sampler`.
+        sampler = new Tone.Sampler({
           urls: salamanderUrls(),
           release: 1,
           baseUrl: SALAMANDER_BASE_URL,
-          onload: () => resolve(holder.voice as PianoVoice),
+          onload: () => {
+            ended = true
+            if (abandoned) release()
+            else if (sampler) resolve(sampler)
+          },
+          onerror: (err) => {
+            ended = true
+            if (abandoned) release()
+            else reject(err)
+          },
         }).toDestination()
       }),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('sample load timed out')),
-          LOAD_TIMEOUT_MS
-        )
+        timer = setTimeout(() => reject(new Error('sample load timed out')), LOAD_TIMEOUT_MS)
       }),
     ])
-    if (timer) clearTimeout(timer)
     return { voice, sampled: true }
   } catch (err) {
-    if (timer) clearTimeout(timer)
     const error = err instanceof Error ? err.message : String(err)
     console.warn('Piano samples failed, using a basic synth', err)
+    abandoned = true
+    // A sampler that has finished, or is already loaded, is freed now. Otherwise its load callback frees it.
+    if (sampler && (ended || sampler.loaded)) release()
     const voice = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: 'triangle' },
       envelope: { attack: 0.005, decay: 0.3, sustain: 0.25, release: 0.8 },
     }).toDestination()
     return { voice, sampled: false, error }
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchSong, listSongs, saveSong } from '../../src/api/songs'
+import { fetchSong, listSongs, saveScore, saveSong } from '../../src/api/songs'
 import { SongLibrary } from '../../src/songs/library'
+import { decodeMusicXML } from '../../src/songs/musicxml'
 import { parseMidi } from '../../src/songs/midi'
 import { normalizeSong } from '../../src/songs/model'
 import { json, songServer, stubFetch } from '../helpers/songServer'
@@ -41,7 +42,7 @@ describe('song client', () => {
     await saveSong('Clair de Lune', SONG)
 
     expect(await listSongs()).toEqual([
-      { id: 'song1', title: 'Clair de Lune', created: null, kind: 'song' },
+      { id: 'song1', title: 'Clair de Lune', created: null, kind: 'song', draft: false },
     ])
   })
 
@@ -276,5 +277,93 @@ describe('song library', () => {
 
     expect(await library.save('Taken', SONG)).toBe('Taken (2)')
     expect(server.titles()).toEqual(['Taken (2)'])
+  })
+})
+
+/** UTF-16LE text with a byte-order mark, as a Windows editor saves it. */
+function utf16(text: string): Uint8Array {
+  return new Uint8Array([0xff, 0xfe, ...Array.from(text).flatMap((ch) => {
+    const c = ch.charCodeAt(0)
+    return [c & 0xff, c >> 8]
+  })])
+}
+
+describe('score client', () => {
+  const XML = `<?xml version="1.0"?>
+<score-partwise>
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part>
+</score-partwise>`
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.mocked(parseMidi).mockClear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('round-trips MusicXML and draft state', async () => {
+    const server = songServer()
+    stubFetch(server.handle)
+    server.addDraft('Generated', XML)
+    const library = new SongLibrary()
+    await library.saveScore('Uploaded', XML)
+    await library.list()
+
+    expect(await listSongs()).toEqual([
+      { id: 'song1', title: 'Generated', created: null, kind: 'musicxml', draft: true },
+      { id: 'song2', title: 'Uploaded', created: null, kind: 'musicxml', draft: false },
+    ])
+    const uploaded = await library.load('Uploaded')
+    expect(uploaded?.source).toBe('musicxml')
+    expect(uploaded?.draft).toBe(false)
+    expect(uploaded?.notation?.xml).toContain('score-partwise')
+
+    const generated = await library.load('Generated')
+    expect(generated?.draft).toBe(true)
+    expect(generated?.source).toBe('transcription')
+
+    // The library decodes the bytes itself: response.text() would read UTF-16 as UTF-8.
+    const wide = utf16(XML)
+    stubFetch(
+      (input) =>
+        String(input).replace(/^https?:\/\/[^/]+/, '') === '/api/songs'
+          ? json([{ id: 'wide', title: 'Wide', created: null, kind: 'musicxml' }])
+          : null,
+      () => new Response(wide),
+    )
+    const wideLibrary = new SongLibrary()
+    await wideLibrary.list()
+    const wideSong = await wideLibrary.load('Wide')
+    expect(wideSong?.parts[0]?.notes[0]?.midi).toBe(60)
+    expect(wideSong?.draft).toBe(false)
+  })
+
+  it('sends UTF-16 score bytes unchanged and decodes them', async () => {
+    const fetchMock = stubFetch(songServer().handle)
+    const bytes = utf16(XML)
+    const id = await saveScore('Wide', new Blob([bytes], { type: 'application/vnd.recordare.musicxml+xml' }))
+
+    expect(id).toBe('song1')
+    const [url, init] = fetchMock.mock.calls[0] ?? []
+    expect(String(url)).toContain('/api/scores?title=Wide')
+    expect((init?.headers as Record<string, string>)['Content-Type']).toBe(
+      'application/vnd.recordare.musicxml+xml'
+    )
+    const sent = init?.body as Blob
+    expect(new Uint8Array(await sent.arrayBuffer())).toEqual(bytes)
+    expect(decodeMusicXML(bytes.buffer)).toBe(XML)
+  })
+
+  it('treats an old row without draft as not a draft', async () => {
+    stubFetch(() =>
+      json([{ id: 'old', title: 'Old score', created: null, kind: 'musicxml' }])
+    )
+
+    expect(await listSongs()).toEqual([
+      { id: 'old', title: 'Old score', created: null, kind: 'musicxml', draft: false },
+    ])
   })
 })

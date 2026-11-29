@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
+import { normalizeSong } from '../../src/songs/model'
 import { parseMusicXML } from '../../src/songs/musicxml'
+
+/** Parses a score and checks that the saved-song check accepts it unchanged. */
+function parseChecked(xml: string) {
+  const song = parseMusicXML(xml)
+  expect(normalizeSong(song)).toEqual(song)
+  return song
+}
 
 describe('musicxml parser', () => {
   it('parses partwise musicxml with chords', () => {
@@ -13,7 +21,7 @@ describe('musicxml parser', () => {
     </measure>
   </part>
 </score-partwise>`
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
     expect(song.parts.length).toBe(1)
     expect(song.parts[0]?.notes.length).toBeGreaterThan(1)
   })
@@ -30,7 +38,7 @@ describe('musicxml parser', () => {
     </measure>
   </part>
 </score-partwise>`
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
     expect(song.parts.length).toBe(1)
     expect(song.parts[0]?.notes.length).toBeGreaterThan(0)
   })
@@ -46,7 +54,7 @@ describe('musicxml parser', () => {
     </measure>
   </part>
 </score-partwise>`
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
     expect(song.parts[0]?.notes.length).toBe(1)
     expect(song.parts[0]?.notes[0]?.beats).toBeGreaterThanOrEqual(0.25) // combined
   })
@@ -61,7 +69,7 @@ describe('musicxml parser', () => {
     </measure>
   </part>
 </score-partwise>`
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
     expect(song.parts[0]?.notes[0]?.midi).toBe(61) // C#4
   })
 
@@ -76,7 +84,7 @@ describe('musicxml parser', () => {
     </measure>
   </part>
 </score-partwise>`
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
     expect(song.meters).toEqual([{ beat: 0, numerator: 6, denominator: 8 }])
     expect(song.source).toBe('musicxml')
   })
@@ -90,11 +98,11 @@ describe('musicxml parser', () => {
     </measure>
   </part>
 </score-partwise>`
-    const unstated = parseMusicXML(`<?xml version="1.0"?>\n${body}`)
+    const unstated = parseChecked(`<?xml version="1.0"?>\n${body}`)
     expect(unstated.bpm).toBe(100)
     expect(unstated.bpmTrusted).toBe(false)
 
-    const stated = parseMusicXML(
+    const stated = parseChecked(
       `<?xml version="1.0"?>\n${body.replace('<measure number="1">', '<measure number="1"><direction><sound tempo="66"/></direction>')}`
     )
     expect(stated.bpm).toBe(66)

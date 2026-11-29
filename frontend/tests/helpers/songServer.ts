@@ -3,8 +3,12 @@ import { vi } from 'vitest'
 interface Stored {
   id: string
   title: string
-  body: unknown
+  kind: 'song' | 'musicxml'
+  draft: boolean
+  body: unknown // parsed JSON for a song; the raw upload for a score
 }
+
+const SCORE_TYPE = 'application/vnd.recordare.musicxml+xml'
 
 export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -40,28 +44,47 @@ export function songServer() {
     titles(): string[] {
       return [...songs.values()].map((song) => song.title)
     },
+    /** A generated score, as the server keeps one after a transcription. */
+    addDraft(title: string, xml: string): void {
+      const id = `song${++next}`
+      songs.set(id, { id, title, kind: 'musicxml', draft: true, body: xml })
+    },
     handle(input: RequestInfo | URL, init?: RequestInit): Response | null {
       const path = pathOf(input)
-      if (!path.startsWith('/api/songs')) return null
+      if (!path.startsWith('/api/songs') && !path.startsWith('/api/scores')) return null
 
       if ((init?.method ?? 'GET') === 'POST') {
         const id = `song${++next}`
-        songs.set(id, { id, title: titleOf(input), body: JSON.parse(String(init?.body)) })
+        if (path === '/api/scores') {
+          songs.set(id, { id, title: titleOf(input), kind: 'musicxml', draft: false, body: init?.body })
+        } else {
+          songs.set(id, {
+            id,
+            title: titleOf(input),
+            kind: 'song',
+            draft: false,
+            body: JSON.parse(String(init?.body)),
+          })
+        }
         return json({ id })
       }
 
       const prefix = '/api/songs/'
       if (path.startsWith(prefix)) {
         const found = songs.get(path.slice(prefix.length))
-        return found ? json(found.body) : json({ detail: 'Song not found' }, 404)
+        if (!found) return json({ detail: 'Song not found' }, 404)
+        return found.kind === 'musicxml'
+          ? new Response(found.body as BodyInit, { headers: { 'Content-Type': SCORE_TYPE } })
+          : json(found.body)
       }
 
       return json(
-        [...songs.values()].map(({ id, title }) => ({
+        [...songs.values()].map(({ id, title, kind, draft }) => ({
           id,
           title,
           created: null,
-          kind: 'song',
+          kind,
+          draft,
         }))
       )
     },
