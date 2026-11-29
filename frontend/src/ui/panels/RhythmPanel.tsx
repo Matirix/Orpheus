@@ -117,6 +117,7 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
   const [draft, setDraft] = useState<RhythmCorrections>(DEFAULTS)
   const [attempt, setAttempt] = useState(0)
   const [barIndex, setBarIndex] = useState(0)
+  const [barText, setBarText] = useState<string | null>(null)
   const [busy, setBusy] = useState<'saving' | 'analysing' | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -377,7 +378,10 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
                   type="button"
                   className="rhythm__button"
                   disabled={bar === 0}
-                  onClick={() => setBarIndex(Math.max(0, bar - 1))}
+                  onClick={() => {
+                    setBarText(null)
+                    setBarIndex(Math.max(0, bar - 1))
+                  }}
                 >
                   Previous bar
                 </button>
@@ -388,8 +392,10 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
                     type="number"
                     min={1}
                     max={barCount}
-                    value={bar + 1}
+                    value={barText ?? String(bar + 1)}
+                    onBlur={() => setBarText(null)}
                     onChange={(e) => {
+                      setBarText(e.target.value)
                       const typed = Number(e.target.value)
                       if (Number.isInteger(typed) && typed >= 1 && typed <= barCount) setBarIndex(typed - 1)
                     }}
@@ -400,7 +406,10 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
                   type="button"
                   className="rhythm__button"
                   disabled={bar >= barCount - 1}
-                  onClick={() => setBarIndex(Math.min(barCount - 1, bar + 1))}
+                  onClick={() => {
+                    setBarText(null)
+                    setBarIndex(Math.min(barCount - 1, bar + 1))
+                  }}
                 >
                   Next bar
                 </button>

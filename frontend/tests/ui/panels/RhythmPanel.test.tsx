@@ -310,4 +310,27 @@ describe('RhythmPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'C4, beat 2: right hand' }))
     expect(apply()).toBeDisabled()
   })
+  it('lets the bar number be retyped', async () => {
+    const notes: RhythmNote[] = Array.from({ length: 30 }, (_, i) => ({
+      id: `b${i}`,
+      midi: 60,
+      bar: i,
+      beat: 0,
+      hand: 'right' as const,
+    }))
+    vi.mocked(getRhythm).mockResolvedValue(makeInfo({ notes }))
+    render(<RhythmPanel {...panelProps('a')} />)
+    await screen.findByText('About 120 BPM, 4/4')
+    const bar = screen.getByLabelText('Bar')
+
+    fireEvent.change(bar, { target: { value: '' } })
+    expect(bar).toHaveValue(null)
+
+    fireEvent.change(bar, { target: { value: '25' } })
+    fireEvent.blur(bar)
+    expect(bar).toHaveValue(25)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next bar' }))
+    expect(screen.getByLabelText('Bar')).toHaveValue(26)
+  })
 })
