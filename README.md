@@ -40,9 +40,9 @@ A browser-based piano practice app. It listens to you play through the microphon
 
 ### Development
 
-Using just:
+Start both together — one Ctrl-C stops both:
 ```bash
-just dev
+./scripts/dev.sh        # same as: just dev / make dev
 ```
 
 Or run separately:
