@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
+import { GameEngine } from '../../src/game/engine'
 import { EMPTY_DIAGNOSTICS, type Diagnostics } from '../../src/audio/detector'
-import type { DetectionProgress } from '../../src/audio/events'
+import type { DetectionProgress, NoteOnEvent } from '../../src/audio/events'
 import { songServer, stubFetch } from '../helpers/songServer'
 
 // The detector is replaced: these tests count what the view does to the microphone.
@@ -12,8 +13,13 @@ interface FakeDetector {
   disposes: number
   preloads: number
   startError: Error | null
+  startGate: Promise<void> | null
+  startedWith: unknown
+  expectedCalls: readonly number[][]
   diag: Partial<Diagnostics>
+  callbackCount(): number
   emitProgress(progress: DetectionProgress): void
+  emitEvent(event: NoteOnEvent): void
   emitInterrupted(reason: string): void
   emitLevel(): void
 }
@@ -33,21 +39,47 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
     disposes = 0
     preloads = 0
     startError: Error | null = null
+    startGate: Promise<void> | null = null
+    startedWith: unknown = undefined
+    expectedCalls: number[][] = []
     diag: Partial<Diagnostics> = {}
-    private progressCbs: ((p: DetectionProgress) => void)[] = []
-    private interruptedCbs: ((reason: string) => void)[] = []
-    private levelCbs: (() => void)[] = []
+    private readonly notesCbs: unknown[] = []
+    private readonly eventCbs: ((e: NoteOnEvent) => void)[] = []
+    private readonly progressCbs: ((p: DetectionProgress) => void)[] = []
+    private readonly levelCbs: (() => void)[] = []
+    private readonly startedCbs: unknown[] = []
+    private readonly interruptedCbs: ((reason: string) => void)[] = []
 
     constructor() {
       env.detectors.push(this)
+    }
+    /** Adds the callback and returns the function that removes it. */
+    private listen<T>(list: T[], cb: T): () => void {
+      list.push(cb)
+      return () => {
+        const i = list.indexOf(cb)
+        if (i >= 0) list.splice(i, 1)
+      }
+    }
+    callbackCount(): number {
+      return [
+        this.notesCbs,
+        this.eventCbs,
+        this.progressCbs,
+        this.levelCbs,
+        this.startedCbs,
+        this.interruptedCbs,
+      ].reduce((n, list) => n + list.length, 0)
     }
     preload(): Promise<void> {
       this.preloads++
       return Promise.resolve()
     }
-    start(): Promise<void> {
+    start(ctx?: unknown): Promise<void> {
       this.starts++
-      return this.startError ? Promise.reject(this.startError) : Promise.resolve()
+      this.startedWith = ctx
+      if (this.startError) return Promise.reject(this.startError)
+      return this.startGate ?? Promise.resolve()
     }
     stop(): void {
       this.stops++
@@ -55,39 +87,43 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
     dispose(): void {
       this.disposes++
     }
-    onNotes(): () => void {
-      return () => {}
+    onNotes(cb: unknown): () => void {
+      return this.listen(this.notesCbs, cb)
     }
-    onEvent(): () => void {
-      return () => {}
+    onEvent(cb: (e: NoteOnEvent) => void): () => void {
+      return this.listen(this.eventCbs, cb)
     }
     onProgress(cb: (p: DetectionProgress) => void): () => void {
-      this.progressCbs.push(cb)
-      return () => {}
+      return this.listen(this.progressCbs, cb)
     }
     onLevel(cb: () => void): () => void {
-      this.levelCbs.push(cb)
-      return () => {}
+      return this.listen(this.levelCbs, cb)
     }
-    onStarted(): () => void {
-      return () => {}
+    onStarted(cb: unknown): () => void {
+      return this.listen(this.startedCbs, cb)
     }
     onInterrupted(cb: (reason: string) => void): () => void {
-      this.interruptedCbs.push(cb)
-      return () => {}
+      return this.listen(this.interruptedCbs, cb)
     }
-    setExpected(): void {}
+    setExpected(midis: readonly number[]): void {
+      this.expectedCalls.push([...midis])
+    }
     getDiagnostics() {
       return { ...EMPTY_DIAGNOSTICS, ...this.diag }
     }
     emitLevel(): void {
-      for (const cb of this.levelCbs) cb()
+      for (const cb of [...this.levelCbs]) cb()
     }
     emitProgress(p: DetectionProgress): void {
-      for (const cb of this.progressCbs) cb(p)
+      for (const cb of [...this.progressCbs]) cb(p)
     }
+    emitEvent(e: NoteOnEvent): void {
+      for (const cb of [...this.eventCbs]) cb(e)
+    }
+    /** As the real detector does: it stops its capture first, then reports. */
     emitInterrupted(reason: string): void {
-      for (const cb of this.interruptedCbs) cb(reason)
+      this.stop()
+      for (const cb of [...this.interruptedCbs]) cb(reason)
     }
   }
   return { BasicPitchDetector: FakeDetectorImpl }
@@ -135,6 +171,19 @@ async function startPlay() {
   await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy())
 }
 
+function changeSong(name: string) {
+  fireEvent.change(screen.getByLabelText('Song'), { target: { value: name } })
+}
+
+/** Holds loadVoice() until the returned function is called. */
+function holdVoiceLoad(): () => void {
+  let release: () => void = () => {}
+  env.voiceGate = new Promise<void>((r) => {
+    release = r
+  })
+  return () => release()
+}
+
 describe('detector lifecycle in the view', () => {
   beforeEach(() => {
     window.localStorage.clear()
@@ -152,6 +201,7 @@ describe('detector lifecycle in the view', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     setHidden(false)
   })
 
@@ -197,7 +247,7 @@ describe('detector lifecycle in the view', () => {
     ).toBeTruthy()
   })
 
-  const exits: [string, () => Promise<void>][] = [
+  const exits: [string, (unmount: () => void) => Promise<void>, boolean][] = [
     [
       'a run finishes',
       async () => {
@@ -206,65 +256,87 @@ describe('detector lifecycle in the view', () => {
         act(() => detector().emitProgress({ finalizedUntil: 1e6, gap: null }))
         await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy())
       },
+      false,
     ],
-    [
-      'Stop is pressed',
-      async () => {
-        await press('Stop')
-      },
-    ],
+    ['Stop is pressed', async () => press('Stop'), false],
     [
       'the input is interrupted',
       async () => {
-        act(() => {
-          detector().stop()
-          detector().emitInterrupted('Audio was interrupted. Press Play to start again.')
-        })
+        act(() => detector().emitInterrupted('Audio was interrupted. Press Play to start again.'))
         expect(screen.getByText(/Audio was interrupted/)).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy()
       },
+      false,
     ],
-    [
-      'another song is chosen',
-      async () => {
-        fireEvent.change(screen.getByLabelText('Song'), {
-          target: { value: 'Twinkle Twinkle' },
-        })
-      },
-    ],
+    ['another song is chosen', async () => changeSong('Twinkle Twinkle'), false],
     [
       'Listen starts',
       async () => {
         await press('Listen')
         await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy())
       },
+      false,
     ],
+    ['the component unmounts', async (unmount) => unmount(), true],
   ]
 
-  it.each(exits)('releases the microphone when %s', async (_label, exit) => {
-    render(<Orpheus />)
+  it.each(exits)('releases the microphone on every exit (%s)', async (_label, exit, unmounts) => {
+    const view = render(<Orpheus />)
     await startPlay()
-    const before = detector().stops
-    await exit()
-    await waitFor(() => expect(detector().stops).toBeGreaterThan(before))
+    const stops = detector().stops
+    const setActive = vi.spyOn(GameEngine.prototype, 'setInputActive')
+    const setDetected = vi.spyOn(GameEngine.prototype, 'setDetected')
+    await exit(view.unmount)
+    await waitFor(() => expect(detector().stops).toBeGreaterThan(stops))
+    expect(setActive.mock.lastCall?.[0]).toBe(false)
+    expect(setDetected.mock.lastCall?.[0].size).toBe(0)
+    // the model is kept between runs, and freed only on unmount
+    await waitFor(() => expect(detector().disposes).toBe(unmounts ? 1 : 0))
   })
 
-  it('releases the microphone and frees the detector on unmount', async () => {
-    const { unmount } = render(<Orpheus />)
-    await startPlay()
-    const before = detector().stops
-    unmount()
-    await waitFor(() => expect(detector().stops).toBeGreaterThan(before))
-    await waitFor(() => expect(detector().disposes).toBe(1))
-  })
-
-  /** Holds loadVoice() until the returned function is called. */
-  function holdVoiceLoad(): () => void {
-    let release: () => void = () => {}
-    env.voiceGate = new Promise<void>((r) => {
-      release = r
+  it('disconnects the detector on unmount', async () => {
+    const onExpected = GameEngine.prototype.onExpected
+    const offs: ReturnType<typeof vi.fn>[] = []
+    vi.spyOn(GameEngine.prototype, 'onExpected').mockImplementation(function (
+      this: GameEngine,
+      cb: (midis: readonly number[]) => void
+    ) {
+      const off = vi.fn(onExpected.call(this, cb))
+      offs.push(off)
+      return off
     })
-    return () => release()
-  }
+    const { unmount } = render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    const d = detector()
+    expect(d.callbackCount()).toBeGreaterThan(0)
+    unmount()
+    await waitFor(() => expect(d.disposes).toBe(1))
+    expect(d.callbackCount()).toBe(0)
+    expect(offs[0]).toHaveBeenCalled()
+  })
+
+  it('connects the detector to the engine once', async () => {
+    const handleEvent = vi.spyOn(GameEngine.prototype, 'handleEvent')
+    const setDiagnostics = vi.spyOn(GameEngine.prototype, 'setDiagnostics')
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    const d = detector()
+
+    handleEvent.mockClear()
+    d.emitEvent({ midi: 60, time: 0, confidence: 0.9, source: 'mic', provisional: false })
+    expect(handleEvent).toHaveBeenCalledTimes(1)
+
+    setDiagnostics.mockClear()
+    d.emitLevel()
+    expect(setDiagnostics).toHaveBeenCalledTimes(1)
+
+    // a live run sends its expected pitches to the detector: the song's first note is near 1.7 s
+    await startPlay()
+    expect(d.startedWith).toBe(env.contexts[0])
+    expect(env.contexts).toHaveLength(1)
+    env.contexts[0]!.currentTime = 1.5
+    await waitFor(() => expect(d.expectedCalls.length).toBeGreaterThan(1))
+  })
 
   it('does not let a slow Listen load end a later Play run', async () => {
     render(<Orpheus />)
@@ -286,7 +358,7 @@ describe('detector lifecycle in the view', () => {
     await press('Listen')
     await waitFor(() => expect(env.voiceLoads).toBe(1))
     expect(screen.getByText('Loading piano sounds...')).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Song'), { target: { value: 'Twinkle Twinkle' } })
+    changeSong('Twinkle Twinkle')
     release()
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.getByRole('button', { name: 'Listen' })).toBeTruthy()
@@ -307,9 +379,44 @@ describe('detector lifecycle in the view', () => {
     await waitFor(() => expect(env.detectors).toHaveLength(1))
     // no await: the song changes in the same tick as the tap
     fireEvent.click(screen.getByRole('button', { name: 'Play' }))
-    fireEvent.change(screen.getByLabelText('Song'), { target: { value: 'Twinkle Twinkle' } })
+    changeSong('Twinkle Twinkle')
     await new Promise((r) => setTimeout(r, 20))
     expect(detector().starts).toBe(0)
+  })
+
+  it('does not start a run after the song changed during the start', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    let release: () => void = () => {}
+    detector().startGate = new Promise<void>((r) => {
+      release = r
+    })
+    const startPlay = vi.spyOn(GameEngine.prototype, 'startPlay')
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(detector().starts).toBe(1))
+    changeSong('Twinkle Twinkle')
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(startPlay).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy()
+  })
+
+  it('stops the mic when audio cannot resume', async () => {
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        currentTime = 0
+        resume(): Promise<void> {
+          return Promise.reject(new Error('resume failed'))
+        }
+      }
+    )
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    await press('Play')
+    await waitFor(() => expect(detector().stops).toBeGreaterThan(0))
+    expect(detector().starts).toBe(1)
+    expect(screen.getByText('Microphone unavailable: resume failed')).toBeTruthy()
   })
 
   it('shows an error when audio cannot be created for Play', async () => {

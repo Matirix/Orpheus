@@ -5,8 +5,8 @@ import { BasicPitchDetector } from '../../src/audio/basic-pitch-detector'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { songServer, stubFetch } from '../helpers/songServer'
 
-// The real detector class, with spies: StrictMode runs the mount effects twice,
-// so one detector is abandoned and disposed, and the other is preloaded and kept.
+// The real detector class, with spies. A module mock cannot supply the second
+// instance that StrictMode creates, so this file checks the real class instead.
 describe('detector under StrictMode', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -21,6 +21,7 @@ describe('detector under StrictMode', () => {
     stubFetch(songServer().handle)
     const preload = vi.spyOn(BasicPitchDetector.prototype, 'preload')
     const dispose = vi.spyOn(BasicPitchDetector.prototype, 'dispose')
+    const onEvent = vi.spyOn(BasicPitchDetector.prototype, 'onEvent')
 
     render(
       <StrictMode>
@@ -29,5 +30,9 @@ describe('detector under StrictMode', () => {
     )
     await waitFor(() => expect(dispose).toHaveBeenCalledTimes(1))
     expect(preload).toHaveBeenCalledTimes(1)
+    // one detector is abandoned and disposed; the live one is connected once, and it is the one preloaded
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    expect(dispose.mock.contexts[0]).not.toBe(preload.mock.contexts[0])
+    expect(onEvent.mock.contexts[0]).toBe(preload.mock.contexts[0])
   })
 })
