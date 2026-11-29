@@ -209,7 +209,7 @@ export class BasicPitchDetector implements NoteDetector {
         const result = capture.buffer.push(e.data)
         this.inputLevel = result.rms
         if (result.rms >= this.settings.gate) capture.lastLoud = result.endTime
-        notify(this.levelCbs, result.rms, result.peak, result.endTime)
+        this.send(id, this.levelCbs, result.rms, result.peak, result.endTime)
         if (this.runId !== id) return
         if (result.restarted)
           this.onRestart(capture, e.data.frame / audio.sampleRate)
@@ -220,7 +220,8 @@ export class BasicPitchDetector implements NoteDetector {
       this.baseLatencyMs = toMs(audio.baseLatency)
       this.outputLatencyMs = toMs(audio.outputLatency)
       this.watchInterruptions(capture, track)
-      notify(this.startedCbs, this.inputLabel)
+      this.send(id, this.startedCbs, this.inputLabel)
+      this.assertCurrent(id)
     } catch (err) {
       if (this.runId === id) this.stop()
       throw err
@@ -284,7 +285,23 @@ export class BasicPitchDetector implements NoteDetector {
     if (this.runId !== id) return
     capture.watermark = progress.finalizedUntil
     if (progress.gap) this.skippedSeconds += progress.gap.to - progress.gap.from
-    notify(this.progressCbs, progress)
+    this.send(id, this.progressCbs, progress)
+  }
+
+  /** Like notify(), but stops as soon as the run ends. */
+  private send<A extends unknown[]>(
+    id: number,
+    cbs: Set<(...args: A) => void>,
+    ...args: A
+  ): void {
+    for (const cb of cbs) {
+      if (this.runId !== id) return
+      try {
+        cb(...args)
+      } catch (err) {
+        console.error(err)
+      }
+    }
   }
 
   private schedule(capture: Capture, ms: number): void {
@@ -368,7 +385,7 @@ export class BasicPitchDetector implements NoteDetector {
     // Events come before the progress that finalises them.
     for (const event of update.events) {
       if (this.runId !== id) return
-      notify(this.eventCbs, event)
+      this.send(id, this.eventCbs, event)
     }
     this.publish(id, capture, update.progress)
 
@@ -398,7 +415,7 @@ export class BasicPitchDetector implements NoteDetector {
   }
 
   private sendNotes(sounding: Set<number>): void {
-    notify(this.notesCbs, sounding)
+    this.send(this.runId, this.notesCbs, sounding)
   }
 
   stop(): void {

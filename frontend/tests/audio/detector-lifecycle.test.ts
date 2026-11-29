@@ -519,6 +519,54 @@ describe('detector lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each(['notes', 'level', 'event', 'progress'] as const)(
+    'stops calling listeners once one stops the run: %s',
+    async (kind) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const onset = new Float32Array(FRAME_COUNT)
+      onset[100 * MODEL_PITCHES + 39] = 0.9
+      const model = fakeModel()
+      if (kind === 'event' || kind === 'progress') {
+        model.run.mockImplementation(async () => ({
+          frames: new Float32Array(FRAME_COUNT),
+          onsets: onset,
+        }))
+      }
+      const detector = makeDetector(asModel(model))
+      const first = vi.fn(() => detector.stop())
+      const second = vi.fn()
+      if (kind === 'notes') {
+        detector.onNotes(first)
+        detector.onNotes(second)
+      } else if (kind === 'level') {
+        detector.onLevel(first)
+        detector.onLevel(second)
+      } else if (kind === 'event') {
+        detector.onEvent(first)
+        detector.onEvent(second)
+      } else {
+        detector.onProgress(first)
+        detector.onProgress(second)
+      }
+
+      // Level listeners run while the audio arrives, during start-up.
+      const batches = kind === 'event' || kind === 'progress' ? 100 : 10
+      const off = detector.onStarted(() => {
+        feedLoud(0.5, batches)
+        off()
+      })
+      await detector
+        .start(context as unknown as AudioContext)
+        .catch((err: unknown) => {
+          expect(err).toMatchObject({ name: 'AbortError' })
+        })
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(first).toHaveBeenCalledTimes(1)
+      expect(second).not.toHaveBeenCalled()
+    }
+  )
+
   it('stops the earlier run when start is called again', async () => {
     const detector = makeDetector()
     await startDetector(detector, context)
