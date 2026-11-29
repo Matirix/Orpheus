@@ -269,3 +269,113 @@ describe('diagnostics', () => {
     expect(emits.mock.calls.length).toBeGreaterThan(0)
   })
 })
+
+describe('wait mode', () => {
+  it('does not limit wait mode to the song tempo', () => {
+    // four quarter notes at 120 BPM would take 2 s; the player goes faster, with no frames between
+    const { clock, engine } = setup(
+      [0, 1, 2, 3].map((b, i) => ({ midi: 60 + i, startBeat: b, beats: 1 })),
+      'wait'
+    )
+    engine.startPlay()
+    for (let i = 0; i < 4; i++) {
+      clock.time = 0.1 * (i + 1)
+      engine.handleEvent(mic(60 + i, clock.time))
+    }
+    expect(engine.getStatus().playRunning).toBe(false)
+    expect(engine.getStatus().scoreText).toBe('Done! 4 / 4 notes (100%)')
+  })
+
+  it('shows a reset chord note as pending', () => {
+    const { clock, engine } = setup(
+      [
+        { midi: 60, startBeat: 0, beats: 1 },
+        { midi: 64, startBeat: 0, beats: 1 },
+      ],
+      'wait'
+    )
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 0.1
+    engine.handleEvent(mic(60, 0))
+    expect(notesOf(engine)[0]?.state).toBe(1)
+    // the second note comes more than 3 s after the first: the first is pending again
+    clock.time = 4
+    engine.handleEvent(mic(64, 4))
+    expect(notesOf(engine)[0]?.state).toBe(0)
+    expect(notesOf(engine)[1]?.state).toBe(1)
+  })
+
+  it('keeps wait-mode judging independent of animation', () => {
+    // the same strikes, judged at 60 FPS and at 10 FPS
+    const outcomes = [16, 100].map((frameMs) => {
+      const { clock, driver, engine } = setup(
+        [0, 1, 2].map((b) => ({ midi: 60 + b, startBeat: b, beats: 1 })),
+        'wait'
+      )
+      engine.setInputActive(true)
+      engine.startPlay()
+      for (let i = 0; i < 5; i++) driver.step(frameMs)
+      for (let i = 0; i < 3; i++) {
+        clock.time = 2 + i
+        engine.handleEvent(mic(60 + i, 2 + i))
+        driver.step(frameMs)
+      }
+      return engine.getRunLog()?.entries.map((e) => [e.verdict, e.noteId, e.beat])
+    })
+    expect(outcomes[0]).toEqual(outcomes[1])
+    expect(outcomes[0]).toHaveLength(3)
+  })
+
+  it('updates expected pitches immediately', () => {
+    const { clock, engine } = setup(
+      [
+        { midi: 60, startBeat: 0, beats: 1 },
+        { midi: 64, startBeat: 0, beats: 1 },
+        { midi: 67, startBeat: 1, beats: 1 },
+      ],
+      'wait'
+    )
+    const calls: number[][] = []
+    engine.onExpected((m) => calls.push([...m]))
+    engine.startPlay()
+    clock.time = 0.1
+    engine.handleEvent(mic(60, 0.1))
+    engine.handleEvent(mic(64, 0.1))
+    // the chord completed inside those calls, so the next group is already published
+    expect(calls.at(-1)).toEqual([67])
+  })
+
+  it('starts at the first playable note', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 2, beats: 1 }], 'wait')
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 0.5
+    engine.handleEvent(mic(60, 0.5))
+    expect(engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit'])
+    expect(engine.getStatus().scoreText).toBe('Done! 1 / 1 notes (100%)')
+  })
+
+  it('does not start an empty song', () => {
+    const { engine } = setup([], 'wait')
+    engine.startPlay()
+    expect(engine.getStatus().playRunning).toBe(false)
+    expect(engine.getStatus().scoreText).toBe('No notes to play.')
+  })
+})
+
+describe('wait mode display', () => {
+  it('eases toward the next note in frame time, capped at 0.1 s a frame', () => {
+    const { driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }], 'wait')
+    engine.startPlay()
+    const position = () => (engine as unknown as { t: number }).t
+    expect(position()).toBe(-1) // one beat before the first note
+    driver.step(100) // the first frame has no earlier frame to measure from
+    expect(position()).toBe(-1)
+    driver.step(100)
+    expect(position()).toBeCloseTo(-1 + (1 - Math.exp(-1.25)), 3)
+    // a long stall moves the display by at most the capped step, never past the note
+    driver.step(5000)
+    expect(position()).toBeLessThanOrEqual(0)
+  })
+})

@@ -75,6 +75,11 @@ const LOOKAHEAD_SECONDS = 0.25
 /** How long a provisional (unconfirmed) note stays highlighted. */
 const PROVISIONAL_SECONDS = 1.5
 const PROVISIONAL_WINDOW_S = HIT_WINDOW_S
+/** Wait mode accepts strikes this much before its start, after input correction. */
+const WAIT_EARLY_S = 0.15
+/** Wait mode eases the display toward the next note. Animation only; judging never reads it. */
+const DISPLAY_SMOOTHING_S = 0.08
+const MAX_DISPLAY_STEP_S = 0.1
 
 export function buildGameNotes(song: Song): GameNote[] {
   const notes: GameNote[] = []
@@ -141,6 +146,7 @@ export class GameEngine {
   private diagnostics: Diagnostics = EMPTY_DIAGNOSTICS
   private lastScoreText = ''
   private lastDiagnosticEmit = 0
+  private lastFrameMs = Number.NaN
   private rafHandle = 0
   private mounted = false
 
@@ -259,7 +265,7 @@ export class GameEngine {
     if (!lap) return
     const offset = event.source === 'keyboard' ? 0 : this.offsetSeconds()
     const corrected: NoteOnEvent = { ...event, time: event.time - offset }
-    if (corrected.time < lap.openTime) return
+    if (corrected.time < lap.openTime - (lap.mode === 'wait' ? WAIT_EARLY_S : 0)) return
     if (event.provisional) {
       this.markProvisional(lap, corrected)
       return
@@ -335,6 +341,7 @@ export class GameEngine {
     }))
     const timed = this.mode !== 'wait'
     const firstTime = Math.min(...judged.map((j) => j.expectedTime))
+    const firstBeat = Math.min(...notes.map((n) => n.s))
     this.lap = {
       index: 0,
       notes,
@@ -345,7 +352,9 @@ export class GameEngine {
       timingReliable: timed && this.inputOffsetMs !== null,
       entries: [],
     }
-    this.t = -COUNTDOWN_BEATS
+    // Timed counts in before the song; Wait shows the first note coming in.
+    this.t = timed ? -COUNTDOWN_BEATS : firstBeat - 1
+    this.lastFrameMs = Number.NaN
     this.lastProgress = null
     this.lastScoreText = ''
     this.setScore('Get ready...')
@@ -419,11 +428,15 @@ export class GameEngine {
     this.lastScoreText = ''
   }
 
-  private frame = (): void => {
+  private frame = (frameMs: number): void => {
+    const dt = Number.isNaN(this.lastFrameMs)
+      ? 0
+      : Math.min(Math.max((frameMs - this.lastFrameMs) / 1000, 0), MAX_DISPLAY_STEP_S)
+    this.lastFrameMs = frameMs
     const lit = this.demoPlaying
       ? this.tickDemo()
       : new Set([...this.detected, ...this.keyboard.manual])
-    if (this.lap) this.tickRun()
+    if (this.lap) this.tickRun(dt)
 
     this.staff.draw(this.notes, this.t, this.barBeats)
     this.falling.draw(
@@ -470,12 +483,13 @@ export class GameEngine {
     return active
   }
 
-  /** Per-frame work for a run: song position, clock-based finalizing and the run's end. */
-  private tickRun(): void {
+  /** Per-frame work for a run: display position, clock-based finalizing and the run's end. */
+  private tickRun(dt: number): void {
     const lap = this.lap
     if (!lap) return
     const now = this.clock.now()
-    this.t = this.positionAt(lap, now)
+    if (lap.mode === 'wait') this.stepWaitDisplay(lap, dt)
+    else this.t = this.songClock.beatAt(now)
     // With the microphone off, the clock is the only source of finalized time.
     if (!this.inputActive) this.record(lap.judge.advance(now))
     for (const [id, until] of this.provisionalUntil) {
@@ -484,11 +498,20 @@ export class GameEngine {
     this.settle()
   }
 
+  /** Eases the Wait display toward the next note. Keeps the last position once the song is done. */
+  private stepWaitDisplay(lap: Lap, dt: number): void {
+    const target = nextPendingStart(lap)
+    if (!Number.isFinite(target)) return
+    if (target < this.t) this.t = target
+    else this.t += (target - this.t) * (1 - Math.exp(-dt / DISPLAY_SMOOTHING_S))
+    if (Math.abs(target - this.t) <= 0.001) this.t = target
+  }
+
   /** Copies judge states to the notes, updates the score and ends the run when it is over. */
   private settle(): void {
     const lap = this.lap
     if (!lap) return
-    this.t = this.positionAt(lap, this.clock.now())
+    if (lap.mode !== 'wait') this.t = this.songClock.beatAt(this.clock.now())
     for (const n of lap.notes) {
       n.state = lap.judge.stateOf(n.id)
       if (n.state !== 0 && n.provisional) this.clearProvisional(n.id)
@@ -507,10 +530,9 @@ export class GameEngine {
     }
   }
 
-  /** The song position for an event or frame at `time`. Wait mode never passes the next pending note. */
+  /** The song position for an event at `time`. In Wait mode, the start beat of the group being waited for. */
   private positionAt(lap: Lap, time: number): number {
-    const beat = this.songClock.beatAt(time)
-    return lap.mode === 'wait' ? Math.min(beat, nextPendingStart(lap)) : beat
+    return lap.mode === 'wait' ? nextPendingStart(lap) : this.songClock.beatAt(time)
   }
 
   /** A provisional event only highlights the note it may be. It never scores. */
