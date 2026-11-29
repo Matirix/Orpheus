@@ -171,6 +171,10 @@ describe('ScoreView', () => {
         <a href="javascript:alert(4)"><path d="M0 0"/></a>
       </g>
       <g id="glyph"><path d="M0 0"/></g>
+      <path id="pres-url" d="M0 0" fill="url(https://evil.example/f)"/>
+      <path id="pres-escape" d="M0 0" fill="\\75rl(https://evil.example/g)"/>
+      <path id="pres-local" d="M0 0" fill="url(#glyph)"/>
+      <path id="curl1" d="M0 0"/>
     </svg>`
     const view = new ScoreView(() =>
       Promise.resolve(engraverFor(() => hostile))
@@ -200,6 +204,11 @@ describe('ScoreView', () => {
     expect(use?.hasAttribute('href')).toBe(false)
     expect(note?.querySelector('a')?.hasAttribute('href')).toBe(false)
     expect(page?.querySelector('#glyph')).not.toBeNull()
+    // Presentation attributes are read as CSS, so a url() there is removed too.
+    expect(page?.querySelector('#pres-url')?.hasAttribute('fill')).toBe(false)
+    expect(page?.querySelector('#pres-escape')?.hasAttribute('fill')).toBe(false)
+    expect(page?.querySelector('#pres-local')?.getAttribute('fill')).toBe('url(#glyph)')
+    expect(page?.querySelector('#curl1')).not.toBeNull()
   })
 
   it('updates without layout or engraving', async () => {

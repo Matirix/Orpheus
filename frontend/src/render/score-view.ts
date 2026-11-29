@@ -74,7 +74,10 @@ function sanitizeScore(text: string): Element {
       if (
         name.startsWith('on') ||
         (name === 'href' && !LOCAL_REF.test(attr.value)) ||
-        (name === 'style' && unsafeCss(attr.value))
+        // Presentation attributes such as fill are also read as CSS, so they can load URLs and use escapes.
+        (name === 'style'
+          ? unsafeCss(attr.value)
+          : /url\(|\\/i.test(attr.value.replace(LOCAL_URL, '')))
       ) {
         el.removeAttributeNode(attr)
       }
