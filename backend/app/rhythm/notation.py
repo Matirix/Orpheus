@@ -323,10 +323,13 @@ def notate(quantized: Quantized, grid: BeatGrid) -> DraftScore:
     for (hand, voice), line_notes in sorted(lines.items()):
         symbols: list[Symbol] = []
         for group_start, group in _groups_by_start(line_notes):
-            following = _next_start(line_notes, group_start)
             if voice == 2:
+                following = _next_start(line_notes, group_start)
                 end = _held_end(group, group_start, following, timeline, triplets)
             else:
+                # A held bass note also ends the note before it in voice 1.
+                hand_notes = [n for n in notes if n.hand == hand]
+                following = _next_start(hand_notes, group_start)
                 end = _written_end(group, group_start, following, timeline, triplets)
             for note in group:
                 weighted.append((note.source.midi, end - group_start))
@@ -435,9 +438,6 @@ def _hold_bass_notes(notes: list[ScoreNote], timeline: Timeline) -> None:
         if _holds(bass, limit, left, starts):
             held.append(bass)
 
-    # Voice 1 must keep at least one left-hand note.
-    if held and len(held) == sum(len(group) for group in left.values()):
-        held = held[1:]
     for bass in held:
         bass.voice = 2
 

@@ -298,3 +298,30 @@ def test_adds_only_clear_bass_holds(notes, held):
                 assert symbol.start == cursor
                 cursor += symbol.duration
             assert cursor == score.bars * 96
+
+
+def test_held_bass_leaves_a_rest_in_the_main_voice():
+    # n3 moves to voice 2 because it is held; the main voice must rest where n3 was,
+    # rather than tie the note before it (n2) into bar 2.
+    notes = [
+        _note(0, 0, 96, 36, "left"),
+        _note(1, 24, 48, 48, "left"),
+        _note(2, 48, 72, 52, "left"),
+        _note(3, 72, 102, 55, "left"),
+        _note(4, 96, 192, 36, "left"),
+        _note(5, 120, 144, 48, "left"),
+        _note(6, 144, 168, 52, "left"),
+        _note(7, 168, 192, 55, "left"),
+    ]
+    score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+    left = {line.voice: line.symbols for line in score.voices if line.hand == "left"}
+
+    n3 = [s for s in left[1] if s.start == 72]
+    assert len(n3) == 1
+    assert (n3[0].duration, n3[0].pitches[0].tie_start) == (24, False)
+    rest = next(s for s in left[1] if s.start == 96)
+    assert (rest.duration, rest.pitches) == (24, ())
+    assert [(s.start, s.duration, s.pitches[0].symbol_id) for s in left[2]] == [
+        (0, 96, "n0"),
+        (96, 96, "n4"),
+    ]
