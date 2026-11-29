@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import shutil
 import threading
@@ -228,8 +229,9 @@ def _score_to(job_id: str, work: Path, audio: Path, start: float, end: float) ->
         rebuild(work, track_beats(audio, start, end), Corrections())
     except Exception:
         logger.exception("Could not make a score for job %s", job_id)
-        (work / SCORE).unlink(missing_ok=True)
-        (work / ANALYSIS).unlink(missing_ok=True)
+        for name in (SCORE, ANALYSIS):
+            with contextlib.suppress(OSError):
+                (work / name).unlink(missing_ok=True)
         _update(job_id, draft=False)
     else:
         _update(job_id, draft=True)

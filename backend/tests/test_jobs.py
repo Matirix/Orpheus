@@ -516,7 +516,7 @@ def test_jobs_add_a_draft_score(tmp_path, monkeypatch, kind):
     assert not (work / "clip.mp3").exists() and not (work / "practice.wav").exists()
 
 
-@pytest.mark.parametrize("failure", ["beats", "score"])
+@pytest.mark.parametrize("failure", ["beats", "score", "cleanup"])
 def test_score_failure_keeps_the_transcription(tmp_path, monkeypatch, failure):
     monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
     _fake_transcriber(monkeypatch)
@@ -526,7 +526,11 @@ def test_score_failure_keeps_the_transcription(tmp_path, monkeypatch, failure):
     work.mkdir(parents=True)
     audio.write_bytes(b"RIFF")
     monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
-    if failure == "beats":
+    if failure == "cleanup":
+        # Cleanup cannot delete a directory with unlink(), so the job must still finish.
+        (work / "score.musicxml").mkdir()
+        (work / "rhythm.json").write_bytes(b"{}")
+    if failure in ("beats", "cleanup"):
 
         def no_beats(*args):
             raise RhythmError("Not enough beats were found to make a score.")
@@ -551,7 +555,8 @@ def test_score_failure_keeps_the_transcription(tmp_path, monkeypatch, failure):
     assert payload["draft"] is False
     assert payload["midi"] == "out.mid"
     assert (work / "out.mid").read_bytes().startswith(b"MThd")
-    assert not (work / "score.musicxml").exists()
+    if failure != "cleanup":
+        assert not (work / "score.musicxml").exists()
     assert not (work / "rhythm.json").exists()
 
 
