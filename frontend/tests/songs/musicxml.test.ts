@@ -110,7 +110,7 @@ describe('musicxml parser', () => {
   })
 })
 
-const ENTITY_FILE = 'This MusicXML file declares entities or a DTD subset, which are not allowed.'
+const INVALID = "That doesn't look like valid MusicXML."
 const BODY = `<score-partwise>
   <part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list>
   <part id="P1"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part>
@@ -124,7 +124,7 @@ describe('musicxml entity check', () => {
     ['an entity beside a processing instruction', `<?pi <!ENTITY a "b"> ?>\n${BODY}`],
     ['an entity hidden after a CDATA section', `<![CDATA[ ]]><!ENTITY a "b">\n${BODY}`],
   ])('rejects %s', (_, xml) => {
-    expect(() => parseMusicXML(xml)).toThrow(ENTITY_FILE)
+    expect(() => parseMusicXML(xml)).toThrow(INVALID)
   })
 
   it('accepts entity text inside a CDATA section', () => {
