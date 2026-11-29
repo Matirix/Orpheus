@@ -298,3 +298,20 @@ def test_one_triplet_can_start_and_stop_a_beat():
     root = _parse(_draft([VoiceLine("right", 1, [triplet])]))
     tuplets = root.find("part/measure/note/notations")
     assert [t.get("type") for t in tuplets.findall("tuplet")] == ["start", "stop"]
+
+
+def test_only_the_first_chord_pitch_has_tuplet_marks():
+    chord = Symbol(
+        0,
+        16,
+        (_pitch("a", 60), _pitch("b", 64)),
+        "quarter",
+        0,
+        True,
+        tuplet_start=True,
+        tuplet_stop=True,
+    )
+    root = _parse(_draft([VoiceLine("right", 1, [chord])]))
+    notes = {n.get("id"): n for n in root.findall("part/measure/note")}
+    assert len(notes["a"].findall("notations/tuplet")) == 2
+    assert notes["b"].find("notations") is None
