@@ -50,7 +50,7 @@ def _info(folder: Path) -> dict[str, object]:
 
 @router.put("/api/songs/{song_id}/rhythm")
 async def save_rhythm(song_id: str, request: Request) -> dict[str, object]:
-    folder = _analysed_folder(song_id)
+    folder = await run_in_threadpool(_analysed_folder, song_id)
     corrections = _parse_corrections(await read_limited(request, MAX_CORRECTIONS_BYTES))
     return await run_in_threadpool(_correct, folder, song_id, corrections)
 

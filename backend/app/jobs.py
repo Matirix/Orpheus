@@ -343,7 +343,7 @@ def _reanalyze(song_id: str, folder: Path, temp: Path, url: str) -> None:
 
 
 def _saved_corrections(folder: Path) -> Corrections:
-    """The corrections the user last saved, or the defaults if there are none or they are damaged."""
+    """The user's last saved corrections, or the defaults if missing or damaged."""
     try:
         loaded = load_analysis(folder)
     except RhythmError:
