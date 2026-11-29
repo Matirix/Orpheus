@@ -9,6 +9,7 @@ import {
   type Unsubscribe,
 } from './detector'
 import type { DetectionProgress, NoteOnEvent } from './events'
+import { EDGE_LAG_FRAMES, OnsetTracker } from './onset-tracker'
 import {
   MODEL_FRAMES,
   MODEL_LOW_MIDI,
@@ -23,9 +24,10 @@ const READBACK: Record<string, [number, number]> = {
   balanced: [2, 5],
   accurate: [3, 6],
 }
-const GATE_WINDOW = 4096
 const MAX_FAILED_PASSES = 3
 const RETRY_MS = 250
+const IDLE_MS = 20
+const TOLERANCE_S = 1e-6
 const MIC_GONE = 'The microphone was disconnected. Press Play to start again.'
 const MIC_MUTED = 'The microphone was muted. Press Play to start again.'
 const AUDIO_STOPPED = 'Audio was interrupted. Press Play to start again.'
@@ -38,9 +40,17 @@ interface Capture {
   readonly ctx: AudioContext
   readonly ownsCtx: boolean
   readonly buffer: CaptureBuffer
+  readonly tracker: OnsetTracker
   stream: MediaStream | null
   source: MediaStreamAudioSourceNode | null
   node: AudioWorkletNode | null
+  /** End time of the newest loud batch. */
+  lastLoud: number
+  silent: boolean
+  /** Bumped on each capture restart. A pass that started earlier is ignored. */
+  epoch: number
+  /** Progress has been reported up to this time. */
+  watermark: number
 }
 
 /** Adds cb to the set and returns the function that removes only that callback. */
@@ -73,14 +83,8 @@ function toMs(seconds: number | undefined): number | null {
   return typeof seconds === 'number' ? seconds * 1000 : null
 }
 
-/** RMS of the newest `count` samples. */
-function tailRms(samples: Float32Array, count: number): number {
-  let sum = 0
-  for (let i = samples.length - count; i < samples.length; i++) {
-    const v = samples[i] ?? 0
-    sum += v * v
-  }
-  return Math.sqrt(sum / count)
+function inRange(value: number, min: number, max: number): boolean {
+  return value >= min && value <= max
 }
 
 /** Device and group ids are left out. A setting the browser does not report is null, not off. */
@@ -113,9 +117,10 @@ export class BasicPitchDetector implements NoteDetector {
   private runId = 0
   private failedPasses = 0
   private chunkCount = 0
-  private maxProb = 0
+  private peakProb = 0
   private inferMs = 0
   private snapshotAgeMs = 0
+  private skippedSeconds = 0
   private inputLevel = 0
   private inputLabel = ''
   private inputSettings = ''
@@ -140,12 +145,18 @@ export class BasicPitchDetector implements NoteDetector {
       ctx: audio,
       ownsCtx: ctx === undefined,
       buffer: new CaptureBuffer(audio.sampleRate),
+      tracker: new OnsetTracker(),
       stream: null,
       source: null,
       node: null,
+      lastLoud: -Infinity,
+      silent: false,
+      epoch: 0,
+      watermark: 0,
     }
     this.capture = capture
     this.failedPasses = 0
+    this.skippedSeconds = 0
     try {
       // Before the first await, so Safari keeps the tap's permission to start audio.
       const resuming = audio.resume()
@@ -189,7 +200,11 @@ export class BasicPitchDetector implements NoteDetector {
         this.chunkCount++
         const result = capture.buffer.push(e.data)
         this.inputLevel = result.rms
+        if (result.rms >= this.settings.gate) capture.lastLoud = result.endTime
         notify(this.levelCbs, result.rms, result.peak, result.endTime)
+        if (this.runId !== id) return
+        if (result.restarted)
+          this.onRestart(capture, e.data.frame / audio.sampleRate)
       }
 
       this.inputLabel = track.label || 'Default microphone'
@@ -225,20 +240,55 @@ export class BasicPitchDetector implements NoteDetector {
     notify(this.interruptedCbs, reason)
   }
 
+  /** A continuous capture starts at `from`. The first one begins the timeline; later ones report the lost audio. */
+  private onRestart(capture: Capture, from: number): void {
+    capture.epoch++
+    if (capture.epoch === 1) {
+      capture.tracker.reset(from)
+      capture.watermark = from
+      return
+    }
+    if (from < capture.watermark - TOLERANCE_S) {
+      this.interrupt(capture.id, AUDIO_STOPPED)
+      return
+    }
+    this.publish(capture.id, capture, capture.tracker.skipTo(from))
+  }
+
+  private publish(
+    id: number,
+    capture: Capture,
+    progress: DetectionProgress
+  ): void {
+    if (this.runId !== id) return
+    capture.watermark = progress.finalizedUntil
+    if (progress.gap) this.skippedSeconds += progress.gap.to - progress.gap.from
+    notify(this.progressCbs, progress)
+  }
+
   private async pass(id: number): Promise<void> {
     const capture = this.capture
     if (this.runId !== id || !capture) return
 
     // One snapshot per pass, so its samples and times match.
     const snap = capture.buffer.snapshot()
-    const level = snap ? tailRms(snap.samples, GATE_WINDOW) : 0
-    this.inputLevel = level
-    if (!snap || level < this.settings.gate) {
-      this.sendNotes(new Set())
-      setTimeout(() => void this.pass(id), 20)
+    if (!snap) {
+      setTimeout(() => void this.pass(id), IDLE_MS)
       return
     }
+    if (!(capture.lastLoud > capture.watermark + TOLERANCE_S)) {
+      // Every loud batch is final, so the audio up to the snapshot's end is silence.
+      if (!capture.silent) {
+        capture.silent = true
+        this.sendNotes(new Set())
+      }
+      this.publish(id, capture, capture.tracker.advanceSilence(snap.endTime))
+      setTimeout(() => void this.pass(id), IDLE_MS)
+      return
+    }
+    capture.silent = false
 
+    const epoch = capture.epoch
     const t0 = performance.now()
     let output: ModelOutput
     try {
@@ -255,12 +305,38 @@ export class BasicPitchDetector implements NoteDetector {
       return
     }
     if (this.runId !== id) return
+    if (capture.epoch !== epoch) {
+      // The audio restarted during inference, so this result is stale.
+      setTimeout(() => void this.pass(id), 0)
+      return
+    }
 
     const ms = performance.now() - t0
     this.inferMs = this.inferMs ? this.inferMs * 0.8 + ms * 0.2 : ms
     this.snapshotAgeMs =
       Math.max(0, capture.ctx.currentTime - snap.endTime) * 1000
     this.failedPasses = 0
+
+    const update = capture.tracker.process(
+      {
+        onsets: output.onsets,
+        startTime: snap.startTime,
+        capturedFrom: snap.capturedFrom,
+      },
+      this.settings.onsetThreshold,
+      EDGE_LAG_FRAMES[this.settings.speed]
+    )
+    // Events come before the progress that finalises them.
+    for (const event of update.events) {
+      if (this.runId !== id) return
+      notify(this.eventCbs, event)
+    }
+    this.publish(id, capture, update.progress)
+
+    let peak = 0
+    for (const v of output.onsets) peak = Math.max(peak, v)
+    this.peakProb = peak
+    if (this.runId !== id) return
     this.lightKeys(output.frames)
     setTimeout(() => void this.pass(id), 0)
   }
@@ -272,9 +348,11 @@ export class BasicPitchDetector implements NoteDetector {
     const lit = new Set<number>()
     for (let t = start; t < end; t++) {
       for (let p = 0; p < MODEL_PITCHES; p++) {
-        const prob = frames[t * MODEL_PITCHES + p] ?? 0
-        if (prob > this.maxProb) this.maxProb = prob
-        if (prob > this.settings.frameThreshold) lit.add(p + MODEL_LOW_MIDI)
+        if (
+          (frames[t * MODEL_PITCHES + p] ?? 0) > this.settings.frameThreshold
+        ) {
+          lit.add(p + MODEL_LOW_MIDI)
+        }
       }
     }
     this.sendNotes(lit)
@@ -334,8 +412,18 @@ export class BasicPitchDetector implements NoteDetector {
   // Expected-note hints are not used yet, so this detector ignores them.
   setExpected(): void {}
 
+  /** Checks everything first, so a bad value leaves the old settings in place. */
   setSettings(settings: Partial<DetectorSettings>): void {
-    this.settings = { ...this.settings, ...settings }
+    const next = { ...this.settings, ...settings }
+    if (
+      !inRange(next.frameThreshold, 0.05, 0.95) ||
+      !inRange(next.onsetThreshold, 0.05, 0.95) ||
+      !inRange(next.gate, 0, 0.1) ||
+      !Object.hasOwn(READBACK, next.speed)
+    ) {
+      throw new RangeError('Detector settings are out of range.')
+    }
+    this.settings = next
   }
 
   getSettings(): DetectorSettings {
@@ -351,9 +439,10 @@ export class BasicPitchDetector implements NoteDetector {
       chunkCount: this.chunkCount,
       inputLevel: this.inputLevel,
       gate: this.settings.gate,
-      peakProb: this.maxProb,
+      peakProb: this.peakProb,
       inferenceMs: this.inferMs,
       snapshotAgeMs: this.snapshotAgeMs,
+      skippedSeconds: this.skippedSeconds,
       tensorCount: tf.memory().numTensors,
       baseLatencyMs: this.baseLatencyMs,
       outputLatencyMs: this.outputLatencyMs,
