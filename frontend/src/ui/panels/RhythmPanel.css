@@ -1,0 +1,144 @@
+/* Rhythm fixes: a collapsed panel under the controls. Every control is at least 44px
+   high for touch, and rows wrap so nothing overflows at 768px. */
+
+.rhythm {
+  margin: 0;
+  padding: 11px var(--gutter);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  color: var(--ivory);
+}
+
+.rhythm p {
+  margin: 6px 0;
+  line-height: 1.5;
+}
+
+.rhythm__muted {
+  color: var(--muted);
+}
+
+.rhythm__details > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--muted);
+  list-style: none;
+}
+
+.rhythm__details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.rhythm__details > summary::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform 140ms ease;
+}
+
+.rhythm__details[open] > summary::before {
+  transform: rotate(45deg) translateY(-1px);
+}
+
+.rhythm__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.rhythm__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  max-width: 100%;
+}
+
+.rhythm__field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.rhythm__field > p {
+  flex-basis: 100%;
+}
+
+.rhythm__heading {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.rhythm__hands {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rhythm select,
+.rhythm input {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 14px;
+  color: var(--ivory);
+  background: var(--case);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+
+.rhythm input[type='number'] {
+  width: 6.5em;
+}
+
+.rhythm__button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 14px;
+  color: var(--ivory);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.rhythm__button:hover:not(:disabled) {
+  background: rgba(248, 245, 238, 0.05);
+  border-color: var(--muted);
+}
+
+.rhythm__button:disabled,
+.rhythm select:disabled,
+.rhythm input:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.rhythm__button--primary {
+  color: var(--ink);
+  background: var(--ivory);
+  border-color: var(--ivory);
+  font-weight: 600;
+}
+
+.rhythm__confirm,
+.rhythm__analyse {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
