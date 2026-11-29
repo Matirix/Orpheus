@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import createVerovioModule from 'verovio/wasm'
 import { VerovioToolkit } from 'verovio/esm'
 import { createEngraver } from '../../src/render/verovio'
@@ -81,6 +81,12 @@ async function renderOnce(xml: string): Promise<string> {
   }
 }
 
+afterEach(() => {
+  vi.doUnmock('verovio/wasm')
+  vi.doUnmock('verovio/esm')
+  vi.resetModules()
+})
+
 describe('real Verovio engine', () => {
   it('renders MusicXML ids and notation with the real engine', async () => {
     const svg = await renderOnce(SCORE)
@@ -111,5 +117,43 @@ describe('real Verovio engine', () => {
     expect(() => engraver.render(SCORE, 45)).toThrow(
       'The score could not be displayed.'
     )
+  })
+
+  it('retries a failed load and shares the loaded module', async () => {
+    vi.resetModules()
+    let loads = 0
+    const createModule = vi.fn(async () => {
+      loads++
+      if (loads === 1) throw new Error('network')
+      return {}
+    })
+    // A fake toolkit with two pages, so a single-page render must fail.
+    class FakeToolkit {
+      setOptions(): void {}
+      loadData(): number {
+        return 1
+      }
+      getPageCount(): number {
+        return 2
+      }
+      renderToSVG(): string {
+        return '<svg/>'
+      }
+      destroy(): void {}
+    }
+    vi.doMock('verovio/wasm', () => ({ default: createModule }))
+    vi.doMock('verovio/esm', () => ({ VerovioToolkit: FakeToolkit }))
+    const fresh = await import('../../src/render/verovio')
+
+    await expect(fresh.createEngraver()).rejects.toThrow(
+      'The score could not be displayed.'
+    )
+    const first = await fresh.createEngraver()
+    const second = await fresh.createEngraver()
+    expect(createModule).toHaveBeenCalledTimes(2)
+    expect(() => first.render(SCORE, 45)).toThrow(
+      'The score could not be displayed.'
+    )
+    second.destroy()
   })
 })
