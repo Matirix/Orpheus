@@ -94,29 +94,55 @@ def _fake_audio(monkeypatch, on_download=None, beats=None):
 
 
 def test_reanalysis_preserves_the_song(song, monkeypatch):
-    _write_sidecar(song, {"start": 1.5, "end": 20.0})
+    _write_sidecar(
+        song,
+        {"start": 1.5, "end": 20.0, "draft": False, "message": jobs.NO_SCORE, "midi": None},
+    )
     latest = Corrections(tempo_factor=2, downbeat_shift=1)
     calls = _fake_audio(
         monkeypatch,
         on_download=lambda: _save_under_lock(song, latest),
     )
+    events: list[tuple[str, bool]] = []
+    _record_locks(monkeypatch, events)
     raw = (song / "out.mid").read_bytes()
 
     assert jobs.start_reanalyze(SONG) == SONG
 
     assert calls["range"] == (1.5, 20.0)
     assert jobs.get_job(SONG)["status"] == "done"
+    assert events == [("beats", True), ("score", True), ("record", True)]
     record = json.loads((song / store.SIDECAR).read_text(encoding="utf-8"))
     assert record["title"] == "Song"
     assert record["created"] == "2026-01-01T00:00:00+00:00"
     assert (record["url"], record["start"], record["end"]) == (URL, 1.5, 20.0)
     assert record["draft"] is True and record["status"] == "done"
+    assert record["message"] == "Done" and record["midi"] == "out.mid"
     saved = json.loads((song / "rhythm.json").read_text(encoding="utf-8"))
     assert saved["corrections"] == latest.to_json()
     assert (song / "out.mid").read_bytes() == raw
     expected = service.build(read_notes(song / "out.mid"), TRACK, latest)
     assert (song / "score.musicxml").read_bytes() == expected.xml
     assert not list(song.glob(".analysis-*"))
+
+
+def _record_locks(monkeypatch, events: list[tuple[str, bool]]) -> None:
+    """Note each step of the reanalysis and whether the lock it needs is held."""
+
+    def wrap(label, function, lock_of):
+        def inner(*args, **kwargs):
+            events.append((label, lock_of().locked()))
+            return function(*args, **kwargs)
+
+        return inner
+
+    monkeypatch.setattr(
+        jobs, "track_beats", wrap("beats", jobs.track_beats, lambda: jobs.transcribe_lock)
+    )
+    monkeypatch.setattr(jobs, "rebuild", wrap("score", jobs.rebuild, lambda: jobs.song_lock(SONG)))
+    monkeypatch.setattr(
+        jobs, "_write_sidecar", wrap("record", jobs._write_sidecar, lambda: jobs.song_lock(SONG))
+    )
 
 
 def _save_under_lock(song: Path, corrections: Corrections) -> None:

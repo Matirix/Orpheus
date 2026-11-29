@@ -327,14 +327,14 @@ def _reanalyze(song_id: str, folder: Path, url: str) -> None:
             track = track_beats(audio, start, end)
         with song_lock(song_id):
             rebuild(folder, track, _saved_corrections(folder))
-        _update(
-            song_id,
-            persist=True,
-            status="done",
-            message="Done",
-            draft=True,
-            midi=str(folder / MIDI),
-        )
+            _update(
+                song_id,
+                persist=True,
+                status="done",
+                message="Done",
+                draft=True,
+                midi=str(folder / MIDI),
+            )
     except Exception as e:
         logger.exception("Reanalysis of song %s failed", song_id)
         _update(song_id, status="error", message=str(e))
