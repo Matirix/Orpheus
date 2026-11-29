@@ -2,19 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchSong, listSongs, saveSong } from '../../src/api/songs'
 import { SongLibrary } from '../../src/songs/library'
 import { parseMidi } from '../../src/songs/midi'
-import type { Song } from '../../src/songs/types'
+import { normalizeSong } from '../../src/songs/model'
 import { json, songServer, stubFetch } from '../helpers/songServer'
+import { testSong } from '../helpers/song'
 
-const SONG: Song = {
-  bpm: 90,
-  bar: 4,
-  parts: [{ name: 'Melody', notes: [{ midi: 60, startBeat: 0, beats: 1 }] }],
-}
+const SONG = testSong([{ midi: 60, startBeat: 0, beats: 1 }], 90)
 
 // Songs stored as JSON are handed over as they were saved; only a transcription
 // has to be parsed.
 vi.mock('../../src/songs/midi', () => ({
-  parseMidi: vi.fn(async () => ({ bpm: 120, bar: 4, parts: [] })),
+  parseMidi: vi.fn(async () => testSong([], 120)),
 }))
 
 describe('song client', () => {
@@ -106,8 +103,47 @@ describe('song library', () => {
     const library = new SongLibrary()
     expect(await library.list()).toEqual(['Transcribed'])
 
-    expect(await library.load('Transcribed')).toEqual({ bpm: 120, bar: 4, parts: [] })
+    expect(await library.load('Transcribed')).toEqual(testSong([], 120))
     expect(parseMidi).toHaveBeenCalledTimes(1)
+  })
+
+  it('normalizes stored songs', async () => {
+    // Saved before v2: a bar of 3 means 3/4, the only meter the old format had.
+    const old = {
+      bpm: 90,
+      bar: 3,
+      parts: [{ name: 'Melody', notes: [{ midi: 60, startBeat: 0, beats: 1 }] }],
+    }
+    stubFetch(
+      (input) =>
+        String(input).replace(/^https?:\/\/[^/]+/, '') === '/api/songs'
+          ? json([{ id: 'old1', title: 'Old', created: null, kind: 'song' }])
+          : null,
+      () => json(old)
+    )
+    const library = new SongLibrary()
+    await library.list()
+
+    const song = await library.load('Old')
+
+    expect(song).toEqual(normalizeSong(old))
+    expect(song?.version).toBe(2)
+    expect(song?.meters).toEqual([{ beat: 0, numerator: 3, denominator: 4 }])
+  })
+
+  it('marks raw MIDI as a transcription', async () => {
+    stubFetch(
+      (input) =>
+        String(input).replace(/^https?:\/\/[^/]+/, '') === '/api/songs'
+          ? json([{ id: 'm2', title: 'Raw', created: null, kind: 'midi' }])
+          : null,
+      () => new Response(new Uint8Array([0x4d, 0x54, 0x68, 0x64]))
+    )
+    const library = new SongLibrary()
+    await library.list()
+    await library.load('Raw')
+
+    expect(vi.mocked(parseMidi).mock.calls[0]?.[1]).toBe('transcription')
   })
 
   it('looks again before deciding a song is missing', async () => {
@@ -165,7 +201,7 @@ describe('song library', () => {
     expect(await library.list()).toEqual([base, `${base} (2)`])
     // The second one is the transcription, so it gets parsed rather than
     // handed back as it was stored.
-    expect(await library.load(`${base} (2)`)).toEqual({ bpm: 120, bar: 4, parts: [] })
+    expect(await library.load(`${base} (2)`)).toEqual(testSong([], 120))
   })
 
   it('saves under a number when the menu already has the name', async () => {

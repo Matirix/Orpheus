@@ -7,7 +7,8 @@ import { FALLING_HEIGHT, noteName } from '../render/layout'
 import type { AudioClock } from '../playback/clock'
 import { midiToFrequency } from '../playback/clock'
 import type { Song } from '../songs/types'
-import type { Diagnostics } from '../audio/detector'
+import { meterBeats } from '../songs/model'
+import { EMPTY_DIAGNOSTICS, type Diagnostics } from '../audio/detector'
 
 export interface GameNote {
   m: number
@@ -77,15 +78,7 @@ export class GameEngine {
   private demoBeatOrigin = 0
   private demoBps = 1
 
-  private diagnostics: Diagnostics = {
-    ctxState: 'closed',
-    ctxSampleRate: 0,
-    chunkCount: 0,
-    inputLevel: 0,
-    gate: 0,
-    peakProb: 0,
-    inferenceMs: 0,
-  }
+  private diagnostics: Diagnostics = EMPTY_DIAGNOSTICS
 
   private statusCb: ((status: EngineStatus) => void) | null = null
   private lastScoreText = ''
@@ -107,7 +100,7 @@ export class GameEngine {
   setSong(song: Song): void {
     this.song = song
     this.bpm = song.bpm
-    this.barBeats = song.bar || 4
+    this.barBeats = meterBeats(song.meters[0] ?? { numerator: 4, denominator: 4 })
     this.notes = buildGameNotes(song)
     this.resetNotes()
   }

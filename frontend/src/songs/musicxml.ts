@@ -1,4 +1,5 @@
-import type { Song, Note } from './types'
+import { createSong, type SimpleNote } from './model'
+import type { Song } from './types'
 
 function quantizeToSixteenth(beats: number): number {
   return Math.round(beats * 16) / 16
@@ -34,12 +35,12 @@ export function parseMusicXML(text: string): Song {
     }
   })
 
-  const parts: Array<{ name: string; notes: Note[] }> = []
+  const parts: Array<{ name: string; notes: SimpleNote[] }> = []
   doc.querySelectorAll('score-partwise > part').forEach((p) => {
     let div = 1
     let pos = 0
     let lastStart = 0
-    const notes: Note[] = []
+    const notes: SimpleNote[] = []
 
     for (const meas of Array.from(p.querySelectorAll(':scope > measure'))) {
       for (const el of Array.from(meas.children)) {
@@ -92,7 +93,7 @@ export function parseMusicXML(text: string): Song {
                   midi,
                   startBeat: start,
                   beats: dur,
-                } as Note)
+                })
               }
             }
           }
@@ -119,8 +120,23 @@ export function parseMusicXML(text: string): Song {
   const b = doc.querySelector('time > beats')?.textContent
   const bt = doc.querySelector('time > beat-type')?.textContent
   const tempoEl = doc.querySelector('sound[tempo]')
-  const bpm = tempoEl ? parseFloat(tempoEl.getAttribute('tempo') || '100') : 100
-  const bar = b && bt ? (parseInt(b) * 4) / parseInt(bt) : 4
+  const tempo = parseFloat(tempoEl?.getAttribute('tempo') ?? '')
+  const bpmTrusted = Number.isFinite(tempo) && tempo > 0
+  const numerator = parseInt(b ?? '')
+  const denominator = parseInt(bt ?? '')
+  const meterOk = numerator > 0 && denominator > 0
 
-  return { bpm, bar, parts }
+  return createSong({
+    source: 'musicxml',
+    bpm: bpmTrusted ? tempo : 100,
+    bpmTrusted,
+    meters: [
+      {
+        beat: 0,
+        numerator: meterOk ? numerator : 4,
+        denominator: meterOk ? denominator : 4,
+      },
+    ],
+    parts,
+  })
 }

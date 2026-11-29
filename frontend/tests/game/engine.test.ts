@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { GameEngine, buildGameNotes } from '../../src/game/engine'
 import type { AudioClock } from '../../src/playback/clock'
-import type { Song } from '../../src/songs/types'
+import { testSong } from '../helpers/song'
 
 class FakeClock implements AudioClock {
   time = 0
@@ -37,19 +37,10 @@ class DeadClock extends FakeClock {
   }
 }
 
-const SONG: Song = {
-  bpm: 120,
-  bar: 4,
-  parts: [
-    {
-      name: 'Melody',
-      notes: [
-        { midi: 60, startBeat: 0, beats: 1 },
-        { midi: 64, startBeat: 1, beats: 1 },
-      ],
-    },
-  ],
-}
+const SONG = testSong([
+  { midi: 60, startBeat: 0, beats: 1 },
+  { midi: 64, startBeat: 1, beats: 1 },
+])
 
 /** Drives the engine's rAF loop manually and captures frames. */
 function makeDriver() {
