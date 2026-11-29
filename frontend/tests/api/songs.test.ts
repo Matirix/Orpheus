@@ -172,6 +172,28 @@ describe('song library', () => {
     expect(localStorage.getItem('pl_songs')).toBeNull()
   })
 
+  it('skips a stored MIDI file it cannot parse', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(parseMidi).mockRejectedValueOnce(new Error('Meter 33/4 is not supported'))
+    stubFetch((input) => {
+      const url = String(input)
+      if (url.endsWith('/api/songs')) {
+        return json([
+          { id: 'bad', title: 'Bad', created: null, kind: 'midi' },
+          { id: 'good', title: 'Good', created: null, kind: 'song' },
+        ])
+      }
+      return url.endsWith('/bad') ? new Response(new ArrayBuffer(8)) : json(SONG)
+    })
+    const library = new SongLibrary()
+    await library.list()
+
+    expect(await library.load('Bad')).toBeNull()
+    expect(warn).toHaveBeenCalledOnce()
+    expect(await library.load('Good')).toEqual(SONG)
+    warn.mockRestore()
+  })
+
   it('saves a migrated v1 song as v2', async () => {
     const v1 = {
       bpm: 90,

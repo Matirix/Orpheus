@@ -81,7 +81,16 @@ export class SongLibrary {
     }
     const res = await fetchSong(row.id)
     // Uploaded MIDI is stored as a song, so every raw MIDI row is a transcription.
-    if (row.kind === 'midi') return parseMidi(await res.arrayBuffer(), 'transcription')
+    if (row.kind === 'midi') {
+      const buffer = await res.arrayBuffer()
+      try {
+        return await parseMidi(buffer, 'transcription')
+      } catch (err) {
+        // The startup loop loads every song, so one bad file must not hide the rest.
+        console.warn(`Could not open "${name}"`, err)
+        return null
+      }
+    }
     const body: unknown = await res.json().catch(() => null)
     return normalizeSong(body)
   }
