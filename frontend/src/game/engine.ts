@@ -196,6 +196,7 @@ export class GameEngine {
 
   setSong(song: Song): void {
     this.endRun(false)
+    this.stopDemo()
     this.song = song
     this.bpm = song.bpm
     this.barBeats = meterBeats(song.meters[0] ?? { numerator: 4, denominator: 4 })

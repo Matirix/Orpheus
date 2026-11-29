@@ -122,6 +122,15 @@ describe('GameEngine frame loop', () => {
     driver.step(16)
     expect(clock.played.length).toBe(afterFirst)
   })
+
+  it('stops listening when the song changes', () => {
+    mount(engine)
+    engine.startDemo()
+    expect(engine.getStatus().demoPlaying).toBe(true)
+    engine.setSong(SONG)
+    expect(engine.getStatus().demoPlaying).toBe(false)
+    expect(clock.released).toBe(1)
+  })
 })
 
 describe('listen refuses to run without a live audio clock', () => {
