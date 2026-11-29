@@ -479,3 +479,43 @@ describe('tempo changes during the count-in', () => {
     expect(slower.engine.getRunLog()?.entries).toEqual([])
   })
 })
+
+describe('wait mode follows the judge', () => {
+  it('keeps the display on the last group', () => {
+    const { driver, engine } = setup(
+      [0, 1, 2, 3].map((b) => ({ midi: 60 + b, startBeat: b, beats: 1 })),
+      'wait'
+    )
+    engine.startPlay()
+    for (let b = 0; b < 4; b++) {
+      engine.handleEvent(mic(60 + b, 0.1 * (b + 1)))
+    }
+    expect(engine.getStatus().playRunning).toBe(false)
+    for (let i = 0; i < 50; i++) driver.step(16)
+    expect((engine as unknown as { t: number }).t).toBe(3)
+  })
+
+  it("uses the judge's group for nearly simultaneous notes", () => {
+    const notes = [
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 64, startBeat: 0.0005, beats: 1 },
+    ]
+    // a provisional 64 highlights the second note of the group
+    const highlight = setup(notes, 'wait')
+    highlight.engine.setInputActive(true)
+    highlight.engine.startPlay()
+    highlight.clock.time = 0.2
+    highlight.engine.handleEvent({ midi: 64, time: 0.2, confidence: 0.4, source: 'expected', provisional: true })
+    expect((highlight.engine as unknown as { notes: { provisional: boolean }[] }).notes[1]?.provisional).toBe(true)
+
+    // an extra note after the first note of the group is logged at the group's beat
+    const extra = setup(notes, 'wait')
+    extra.engine.setInputActive(true)
+    extra.engine.startPlay()
+    extra.engine.handleEvent(mic(60, 0.2))
+    extra.engine.handleEvent(mic(71, 0.5))
+    // 60 alone does not finish the group, so the only entry is the extra 71
+    const entries = extra.engine.getRunLog()?.entries.map((e) => [e.verdict, e.beat])
+    expect(entries).toEqual([['extra', 0]])
+  })
+})

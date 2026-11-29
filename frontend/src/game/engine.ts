@@ -18,7 +18,7 @@ import {
 } from './judge'
 import type { Mode } from './modes'
 import { TimedJudge } from './timed-judge'
-import { WaitJudge } from './wait-judge'
+import { GROUP_EPSILON_BEATS, WaitJudge } from './wait-judge'
 
 export interface GameNote {
   id: string
@@ -273,7 +273,10 @@ export class GameEngine {
       this.markProvisional(lap, corrected)
       return
     }
-    this.record(lap.judge.onEvent(corrected, this.positionAt(lap, corrected.time)))
+    const beat = this.positionAt(lap, corrected.time)
+    this.record(lap.judge.onEvent(corrected, beat))
+    // The last group is complete, so the display stays on it.
+    if (lap.mode === 'wait' && lap.judge.done) this.t = beat
     this.settle()
   }
 
@@ -503,8 +506,8 @@ export class GameEngine {
 
   /** Eases the Wait display toward the next note. Keeps the last position once the song is done. */
   private stepWaitDisplay(lap: Lap, dt: number): void {
-    const target = nextPendingStart(lap)
-    if (!Number.isFinite(target)) return
+    const target = waitTarget(lap)
+    if (target === null) return
     if (target < this.t) this.t = target
     else this.t += (target - this.t) * (1 - Math.exp(-dt / DISPLAY_SMOOTHING_S))
     if (Math.abs(target - this.t) <= 0.001) this.t = target
@@ -537,15 +540,23 @@ export class GameEngine {
 
   /** The song position for an event at `time`. In Wait mode, the start beat of the group being waited for. */
   private positionAt(lap: Lap, time: number): number {
-    return lap.mode === 'wait' ? nextPendingStart(lap) : this.songClock.beatAt(time)
+    if (lap.mode !== 'wait') return this.songClock.beatAt(time)
+    return waitTarget(lap) ?? this.t
   }
 
   /** A provisional event only highlights the note it may be. It never scores. */
   private markProvisional(lap: Lap, event: NoteOnEvent): void {
     let pick: GameNote | null = null
     if (lap.mode === 'wait') {
-      const next = nextPendingStart(lap)
-      pick = lap.notes.find((n) => n.state === 0 && n.m === event.midi && n.s === next) ?? null
+      const target = waitTarget(lap)
+      if (target === null) return
+      pick =
+        lap.notes.find(
+          (n) =>
+            n.state === 0 &&
+            n.m === event.midi &&
+            Math.abs(n.s - target) <= GROUP_EPSILON_BEATS
+        ) ?? null
     } else {
       let best = Infinity
       for (const n of lap.notes) {
@@ -647,11 +658,9 @@ export class GameEngine {
   }
 }
 
-/** Start beat of the earliest pending note, or Infinity when none is pending. */
-function nextPendingStart(lap: Lap): number {
-  let next = Infinity
-  for (const n of lap.notes) if (n.state === 0 && n.s < next) next = n.s
-  return next
+/** The start beat of the group Wait mode is waiting for, or null when the song is done. */
+function waitTarget(lap: Lap): number | null {
+  return lap.judge instanceof WaitJudge ? lap.judge.targetBeat : null
 }
 
 function cmpId(a: string, b: string): number {
