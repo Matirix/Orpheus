@@ -261,6 +261,29 @@ describe('detector lifecycle in the view', () => {
     expect(screen.queryByText(/Microphone unavailable/)).toBeNull()
   })
 
+  it('shows a repeated interruption after another error', async () => {
+    const message = 'Audio was interrupted. Press Play to start again.'
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    detector().startScript = 'interrupt-then-abort'
+    await press('Play')
+    expect(await screen.findByText(message)).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+
+    detector().startScript = null
+    detector().startError = new Error('device busy')
+    await press('Play')
+    expect(await screen.findByText('Microphone unavailable: device busy')).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+
+    detector().startError = null
+    detector().startScript = 'interrupt-then-abort'
+    await press('Play')
+    await waitFor(() => expect(detector().starts).toBe(3))
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.queryByText('Microphone unavailable: device busy')).toBeNull()
+  })
+
   it('reports a denied microphone as a microphone error', async () => {
     render(<Orpheus />)
     await waitFor(() => expect(env.detectors).toHaveLength(1))

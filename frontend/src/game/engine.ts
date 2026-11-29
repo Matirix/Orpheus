@@ -415,6 +415,8 @@ export class GameEngine {
    * Ends the run without marking pending notes missed. The message is shown.
    */
   abortRun(message: string): void {
+    // The view can show its own text, so send the message even if it is the same as last time.
+    this.lastScoreText = ''
     this.setScore(message)
     this.endRun(false)
   }
