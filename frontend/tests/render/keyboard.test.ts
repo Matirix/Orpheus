@@ -92,3 +92,29 @@ describe('KeyboardRenderer', () => {
     expect(container.querySelectorAll('.key')).toHaveLength(0)
   })
 })
+
+describe('KeyboardRenderer presses', () => {
+  it('calls onPress once for each press, not for a held key', () => {
+    const renderer = new KeyboardRenderer()
+    renderer.mount(document.createElement('div'), 1200)
+    const pressed: number[] = []
+    renderer.onPress = (midi) => pressed.push(midi)
+    const key = renderer.keyEls[64]!
+    key.dispatchEvent(new Event('pointerdown'))
+    key.dispatchEvent(new Event('pointerdown'))
+    key.dispatchEvent(new Event('pointerup'))
+    key.dispatchEvent(new Event('pointerdown'))
+    expect(pressed).toEqual([64, 64])
+  })
+
+  it('keeps the press callback across remounts', () => {
+    const renderer = new KeyboardRenderer()
+    const pressed: number[] = []
+    renderer.onPress = (midi) => pressed.push(midi)
+    renderer.mount(document.createElement('div'), 1200)
+    renderer.unmount()
+    renderer.mount(document.createElement('div'), 1200)
+    renderer.keyEls[60]!.dispatchEvent(new Event('pointerdown'))
+    expect(pressed).toEqual([60])
+  })
+})
