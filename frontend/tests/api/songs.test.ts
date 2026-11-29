@@ -8,8 +8,8 @@ import { testSong } from '../helpers/song'
 
 const SONG = testSong([{ midi: 60, startBeat: 0, beats: 1 }], 90)
 
-// Songs stored as JSON are handed over as they were saved; only a transcription
-// has to be parsed.
+// Songs stored as JSON are normalized to the current format; only a
+// transcription has to be parsed.
 vi.mock('../../src/songs/midi', () => ({
   parseMidi: vi.fn(async () => testSong([], 120)),
 }))
@@ -172,6 +172,25 @@ describe('song library', () => {
     expect(localStorage.getItem('pl_songs')).toBeNull()
   })
 
+  it('saves a migrated v1 song as v2', async () => {
+    const v1 = {
+      bpm: 90,
+      bar: 3,
+      parts: [{ name: 'Melody', notes: [{ midi: 60, startBeat: 0, beats: 1 }] }],
+    }
+    const fetchMock = stubFetch(songServer().handle)
+    localStorage.setItem('pl_songs', JSON.stringify({ 'Old One': v1 }))
+
+    await new SongLibrary().migrate()
+
+    // Check what was posted: loading it again would normalize it and hide a bug.
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    const body = JSON.parse(String(post?.[1]?.body))
+    expect(body).toEqual(normalizeSong(v1))
+    expect(body.version).toBe(2)
+    expect(localStorage.getItem('pl_songs')).toBeNull()
+  })
+
   it('keeps the browser copy when the server refuses', async () => {
     stubFetch(() => json({ detail: 'disk is full' }, 500))
     localStorage.setItem('pl_songs', JSON.stringify({ 'Old One': SONG }))
@@ -179,6 +198,22 @@ describe('song library', () => {
     await expect(new SongLibrary().migrate()).rejects.toThrow('disk is full')
 
     expect(localStorage.getItem('pl_songs')).not.toBeNull()
+  })
+
+  it('keeps browser songs it cannot convert', async () => {
+    const server = songServer()
+    stubFetch(server.handle)
+    const broken = { bpm: 90, bar: 4, parts: [{ name: 'P', notes: [[60, 0, 1]] }] }
+    localStorage.setItem('pl_songs', JSON.stringify({ Good: SONG, Broken: broken }))
+
+    await new SongLibrary().migrate()
+
+    expect(server.titles()).toEqual(['Good'])
+    expect(JSON.parse(localStorage.getItem('pl_songs') ?? 'null')).toEqual({ Broken: broken })
+
+    // The kept copy is not saved a second time.
+    await new SongLibrary().migrate()
+    expect(server.titles()).toEqual(['Good'])
   })
 
   it('keeps both folders when two titles truncate to the same name', async () => {

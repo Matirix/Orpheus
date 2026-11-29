@@ -97,9 +97,9 @@ export class SongLibrary {
   /**
    * Move songs that only exist in this browser onto the server.
    *
-   * localStorage is cleared only once every one of them is stored there, so
-   * an unreachable backend leaves the key alone and the next start finishes
-   * the job instead of losing the songs.
+   * The key is updated only after every convertible song is stored on the
+   * server. Songs that cannot be converted stay in the key. If a save fails,
+   * the key is unchanged, so the next start finishes the job.
    */
   async migrate(): Promise<void> {
     let raw: string | null = null
@@ -123,14 +123,21 @@ export class SongLibrary {
       return
     }
 
+    const rejected: Record<string, unknown> = {}
     for (const [name, value] of Object.entries(legacy)) {
       const song = normalizeSong(value)
       if (song) await this.save(name, song)
+      else rejected[name] = value
     }
     try {
-      localStorage.removeItem(LEGACY_KEY)
+      // A song that cannot be converted may exist only here, so it is kept.
+      if (Object.keys(rejected).length > 0) {
+        localStorage.setItem(LEGACY_KEY, JSON.stringify(rejected))
+      } else {
+        localStorage.removeItem(LEGACY_KEY)
+      }
     } catch {
-      /* already moved */
+      /* the old copy is still there, so nothing is lost */
     }
   }
 }
