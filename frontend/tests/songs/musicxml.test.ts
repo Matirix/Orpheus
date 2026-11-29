@@ -109,3 +109,29 @@ describe('musicxml parser', () => {
     expect(stated.bpmTrusted).toBe(true)
   })
 })
+
+const ENTITY_FILE = 'This MusicXML file declares entities or a DTD subset, which are not allowed.'
+const BODY = `<score-partwise>
+  <part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part>
+</score-partwise>`
+
+describe('musicxml entity check', () => {
+  it.each([
+    ['an internal DTD subset', `<!DOCTYPE score-partwise [ ]>\n${BODY}`],
+    ['an entity declared in the DTD subset', `<!DOCTYPE score-partwise [<!ENTITY a "b">]>\n${BODY}`],
+    ['an entity beside a comment', `<!-- <!ENTITY a "b"> -->\n${BODY}`],
+    ['an entity beside a processing instruction', `<?pi <!ENTITY a "b"> ?>\n${BODY}`],
+    ['an entity hidden after a CDATA section', `<![CDATA[ ]]><!ENTITY a "b">\n${BODY}`],
+  ])('rejects %s', (_, xml) => {
+    expect(() => parseMusicXML(xml)).toThrow(ENTITY_FILE)
+  })
+
+  it('accepts entity text inside a CDATA section', () => {
+    parseChecked(BODY.replace('<part-name>Test</part-name>', '<part-name><![CDATA[<!ENTITY a "b">]]></part-name>'))
+  })
+
+  it('accepts an external DOCTYPE with no internal subset', () => {
+    parseChecked(`<!DOCTYPE score-partwise SYSTEM "http://www.musicxml.org/dtds/partwise.dtd">\n${BODY}`)
+  })
+})

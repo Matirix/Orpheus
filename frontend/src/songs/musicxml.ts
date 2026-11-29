@@ -3,6 +3,10 @@ import { performedOrder, type RepeatMark } from './repeats'
 import type { Hand, Measure, MeterChange, Note, Part, Song, TempoChange } from './types'
 
 const INVALID_FILE = "That doesn't look like valid MusicXML."
+const ENTITY_FILE = 'This MusicXML file declares entities or a DTD subset, which are not allowed.'
+// Comments, CDATA sections and processing instructions, in the order a reader meets them.
+// An unterminated one runs to the end. Mirrors backend/app/songs.py.
+const SPECIAL_MARKUP = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)/g
 const NOT_PARTWISE = 'Only score-partwise MusicXML is supported.'
 const NO_NOTES = 'No playable piano notes were found.'
 const UNREADABLE = 'That score could not be read as a song.'
@@ -638,10 +642,19 @@ function compareNotes(a: Note, b: Note): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
+/** Entity declarations outside CDATA, or a DTD with an internal subset. Comments do not exempt them. */
+function declaresEntities(source: string): boolean {
+  const outsideCdata = source.replace(SPECIAL_MARKUP, (m) => (m.startsWith('<![CDATA[') ? '' : m))
+  if (/<!ENTITY/i.test(outsideCdata)) return true
+  const prolog = source.replace(SPECIAL_MARKUP, (m) =>
+    m.startsWith('<!--') || m.startsWith('<![CDATA[') ? '' : m
+  )
+  return /<!DOCTYPE[^[<>]*\[/i.test(prolog)
+}
+
 export function parseMusicXML(text: string): Song {
   const source = text.replace(/^\uFEFF/, '')
-  // Comments may mention an entity, so they are removed from the copy that is checked.
-  if (/<!ENTITY/i.test(source.replace(/<!--[\s\S]*?-->/g, ''))) throw new Error(INVALID_FILE)
+  if (declaresEntities(source)) throw new Error(ENTITY_FILE)
 
   const doc = new DOMParser().parseFromString(source, 'application/xml')
   if (doc.querySelector('parsererror')) throw new Error(INVALID_FILE)
