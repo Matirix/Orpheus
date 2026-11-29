@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from backend.app import jobs, main, store
+from backend.app.rhythm import api
 from backend.app.rhythm import service
 from backend.app.rhythm.midi_io import read_notes
 from backend.app.rhythm.types import BeatTrack, Corrections
@@ -153,7 +154,15 @@ def test_rejects_bad_rhythm_requests(song, method, body, damage, status, detail)
     assert _files(song) == before
 
 
-def test_corrections_are_serialised(song):
+def test_corrections_are_serialised(song, monkeypatch):
+    seen_locked: list[bool] = []
+    rebuild = api.rebuild
+
+    def checked_rebuild(*args, **kwargs):
+        seen_locked.append(jobs.song_lock(SONG).locked())
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(api, "rebuild", checked_rebuild)
     bodies = [
         json.dumps({**FIXES, "tempo_factor": 2}).encode(),
         json.dumps({**FIXES, "tempo_factor": 0.5, "downbeat_shift": 3}).encode(),
@@ -170,6 +179,24 @@ def test_corrections_are_serialised(song):
         thread.join()
 
     assert [r[0] for r in results if r is not None] == [200, 200]
+    assert seen_locked == [True, True]
     saved = Corrections.from_json(json.loads((song / "rhythm.json").read_text())["corrections"])
     expected = service.build(read_notes(song / "out.mid"), TRACK, saved)
     assert (song / "score.musicxml").read_bytes() == expected.xml
+
+
+def test_write_errors_return_507(song, monkeypatch):
+    before = _files(song)
+
+    def disk_full(path, content):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "write_bytes", disk_full)
+
+    status, _, body = _put(json.dumps(FIXES).encode())
+
+    assert status == 507
+    assert json.loads(body) == {
+        "detail": "The song could not be saved. Check the server's free space."
+    }
+    assert _files(song) == before
