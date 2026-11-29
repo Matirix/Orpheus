@@ -156,9 +156,12 @@ def _next_piece(
         within = pos - beat_start
         if within == 0 and remaining >= beat:
             return beat, False
-        if within <= 8 and remaining >= 16:
-            return 16, True
-        return 8, True
+        if within % 8 == 0:
+            if within <= 8 and remaining >= 16:
+                return 16, True
+            if remaining >= 8:
+                return 8, True
+        raise AssertionError(f"no note value fits {pos}..{pos + remaining}")
 
     offset = timeline.offset_in_bar(pos)
     on_beat = offset % beat == 0
@@ -371,7 +374,8 @@ def _written_end(
         beat = timeline.meter.beat_ticks
         step = 8 if latest // beat in triplets else 6
         rounded = math.floor(latest / step + 0.5) * step
-        end = min(max(rounded, start + step), limit)
+        min_step = 8 if start // beat in triplets else 6
+        end = min(max(rounded, start + min_step), limit)
     return end
 
 

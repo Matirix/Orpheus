@@ -85,12 +85,16 @@ def test_every_span_has_valid_note_values(numerator, denominator):
                 assert not (offset < 48 < offset + length and offset != 0)
 
 
-def test_triplet_spans_split_on_eighths():
+@pytest.mark.parametrize("rest", [False, True])
+def test_triplet_spans_split_on_eighths(rest):
     timeline = Timeline(Meter(4, 4), origin=0, pickup=0)
     triplets = frozenset({1})
     positions = sorted({x for x in range(0, 97, 6) if not 24 < x < 48} | {24, 32, 40})
+    # A span of 6 ticks inside a triplet beat cannot be split into legal values.
+    with pytest.raises(AssertionError):
+        notation.split_span(24, 30, timeline, triplets, rest=rest)
     for start, end in itertools.combinations(positions, 2):
-        pieces = notation.split_span(start, end, timeline, triplets, rest=False)
+        pieces = notation.split_span(start, end, timeline, triplets, rest=rest)
         _coverage_ok(start, end, pieces)
         for piece_start, length, triplet in pieces:
             if triplet:
@@ -201,3 +205,10 @@ def test_spelling_includes_flats_sharps_and_octaves():
     assert notation.spell_pitch(70, -2) == ("B", -1, 4)  # Bb4 in B-flat major
     assert notation.spell_pitch(59, -7) == ("C", -1, 4)  # Cb4
     assert notation.spell_pitch(60, 7) == ("B", 1, 3)  # B#3
+
+
+def test_release_into_a_triplet_beat_stays_on_the_grid():
+    # A straight-beat note at 18 whose release lands on 24, the start of triplet beat 1.
+    timeline = Timeline(Meter(4, 4), origin=0, pickup=0)
+    group = [_note(0, 18, 24)]
+    assert notation._written_end(group, 18, 72, timeline, frozenset({1})) == 24
