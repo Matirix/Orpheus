@@ -1,3 +1,4 @@
+import logging
 import shutil
 import threading
 import uuid
@@ -7,6 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from .config import MAX_ACTIVE_JOBS, MAX_MINUTES, WORK_DIR
+from .rhythm.beats import track_beats
+from .rhythm.service import ANALYSIS, SCORE, rebuild
+from .rhythm.types import Corrections
 from .store import SIDECAR, write_json
 from .transcribe import check_duration, transcribe
 from .youtube import download_audio
@@ -18,6 +22,8 @@ jobs_lock = threading.RLock()
 # Keeps two writes of one job's sidecar in the order their changes were made.
 sidecar_lock = threading.Lock()
 ACTIVE_STATUSES = frozenset({"uploading", "queued", "running"})
+NO_SCORE = "Done. A score could not be made, but the song can still be played."
+logger = logging.getLogger(__name__)
 
 
 class TooManyJobs(Exception):
@@ -35,6 +41,8 @@ def create_job(url: str, model: str = "piano", start: float = 0, end: float = 0)
             "midi": None,
             "url": url,
             "model": model,
+            "start": start,
+            "end": end,
             "created": datetime.now(UTC).isoformat(timespec="seconds"),
         },
     )
@@ -155,7 +163,11 @@ def _write_sidecar(job_id: str, job: dict[str, Any]) -> None:
         "message": job.get("message"),
         "model": job.get("model"),
         "created": job.get("created"),
+        "start": job.get("start", 0),
+        "end": job.get("end", 0),
     }
+    if "draft" in job:
+        payload["draft"] = job["draft"]
     # Only claim a file that is really there.
     midi = Path(job["midi"]) if job.get("midi") else None
     if job.get("status") == "done" and midi is not None and midi.exists():
@@ -173,7 +185,7 @@ def run_job(job_id: str, url: str, model: str, start: float, end: float):
         audio, title = download_audio(url, work)
         _update(job_id, title=title, message="Waiting for the transcriber...")
         midi = _transcribe_to(job_id, work, audio, model, start, end)
-        _update(job_id, status="done", message="Done", midi=str(midi))
+        _finish(job_id, midi)
     except Exception as e:  # noqa: BLE001
         _update(job_id, status="error", message=str(e))
     finally:
@@ -189,7 +201,7 @@ def run_upload(job_id: str, audio_path: Path, model: str):
         _update(job_id, status="running", message="Checking the audio...")
         check_duration(audio_path, MAX_MINUTES)
         midi = _transcribe_to(job_id, work, audio_path, model)
-        _update(job_id, status="done", message="Done", midi=str(midi))
+        _finish(job_id, midi)
     except Exception as e:  # noqa: BLE001
         _update(job_id, status="error", message=str(e))
     finally:
@@ -201,10 +213,32 @@ def _transcribe_to(
 ) -> Path:
     """Run the model on one file, one job at a time; say where the MIDI landed."""
     midi = work / "out.mid"
+    # One lock for both steps: the beat tracker shares the transcriber's memory and audio.
     with transcribe_lock:
         _update(job_id, message="Transcribing (a few minutes on CPU, faster on a GPU)...")
         transcribe(audio, midi, model, start, end)
+        _score_to(job_id, work, audio, start, end)
     return midi
+
+
+def _score_to(job_id: str, work: Path, audio: Path, start: float, end: float) -> None:
+    """Find the beats and write a draft score. Failure keeps the transcription, so no draft."""
+    _update(job_id, message="Finding the beat...")
+    try:
+        rebuild(work, track_beats(audio, start, end), Corrections())
+    except Exception:
+        logger.exception("Could not make a score for job %s", job_id)
+        (work / SCORE).unlink(missing_ok=True)
+        (work / ANALYSIS).unlink(missing_ok=True)
+        _update(job_id, draft=False)
+    else:
+        _update(job_id, draft=True)
+
+
+def _finish(job_id: str, midi: Path) -> None:
+    job = get_job(job_id) or {}
+    message = "Done" if job.get("draft") else NO_SCORE
+    _update(job_id, status="done", message=message, midi=str(midi))
 
 
 def _drop_audio(work: Path) -> None:

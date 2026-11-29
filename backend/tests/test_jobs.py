@@ -5,14 +5,29 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from backend.app import jobs, youtube
+from backend.app import jobs, store, youtube
+from backend.app.rhythm.types import BeatTrack, RhythmError
+from backend.tests.rhythm_helpers import write_midi
+
+SCORE = [(1 + i * 0.5, 0.5, 60 + (i % 5) * 2) for i in range(16)]
+TRACK = BeatTrack(
+    tuple(i * 0.5 for i in range(40)),
+    tuple(i * 2.0 for i in range(10)),
+    "beat_this",
+)
+NO_SCORE = "Done. A score could not be made, but the song can still be played."
 
 
 @pytest.fixture(autouse=True)
-def isolated_jobs():
+def isolated_jobs(monkeypatch):
     """Each test gets an empty registry; threads from a finished test must not
-    write into the next one's assertions."""
+    write into the next one's assertions. The beat tracker never runs here."""
     jobs.jobs.clear()
+
+    def no_beat_tracker(*args):
+        raise RuntimeError("beat tracking is not available in this test")
+
+    monkeypatch.setattr(jobs, "track_beats", no_beat_tracker)
     yield
     jobs.jobs.clear()
 
@@ -437,3 +452,121 @@ def test_sidecar_updates_stay_in_order(tmp_path, monkeypatch):
     second.join(5)
 
     assert _sidecar("order01", tmp_path)["status"] == "done"
+
+
+def _fake_transcriber(monkeypatch, check_lock=False):
+    def fake_transcribe(source, midi, model, start, end):
+        if check_lock:
+            assert jobs.transcribe_lock.locked()
+        write_midi(midi, SCORE)
+
+    monkeypatch.setattr(jobs, "transcribe", fake_transcribe)
+
+
+@pytest.mark.parametrize("kind", ["youtube", "upload"])
+def test_jobs_add_a_draft_score(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _fake_transcriber(monkeypatch)
+    seen = {}
+
+    def fake_track(audio, start, end):
+        seen.update(exists=audio.exists(), start=start, end=end)
+        return TRACK
+
+    monkeypatch.setattr(jobs, "track_beats", fake_track)
+    if kind == "youtube":
+        _seed("draft01")
+        jobs.jobs["draft01"].update(start=1.5, end=9.0)  # as create_job records them
+        work = tmp_path / "draft01"
+
+        def fake_download(url, folder):
+            audio = folder / "clip.mp3"
+            audio.write_bytes(b"x")
+            return audio, "Fake Song"
+
+        monkeypatch.setattr(jobs, "download_audio", fake_download)
+        jobs.run_job("draft01", "https://youtu.be/abc", "piano", 1.5, 9.0)
+        job_id = "draft01"
+    else:
+        _seed_upload("draft02")
+        job_id = "draft02"
+        work = tmp_path / job_id
+        audio = work / "practice.wav"
+        work.mkdir(parents=True)
+        audio.write_bytes(b"RIFF")
+        monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
+        jobs.run_upload(job_id, audio, "piano")
+
+    expected_range = (1.5, 9.0) if kind == "youtube" else (0, 0)
+    assert (seen["start"], seen["end"]) == expected_range
+    assert seen["exists"]  # the audio was still there when the beats were found
+    payload = _sidecar(job_id, tmp_path)
+    assert payload["status"] == "done"
+    assert payload["message"] == "Done"
+    assert payload["draft"] is True
+    assert payload["start"] == expected_range[0] and payload["end"] == expected_range[1]
+    assert (work / "score.musicxml").is_file()
+    assert (work / "rhythm.json").is_file()
+    assert not (work / "clip.mp3").exists() and not (work / "practice.wav").exists()
+
+
+@pytest.mark.parametrize("failure", ["beats", "score"])
+def test_score_failure_keeps_the_transcription(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _fake_transcriber(monkeypatch)
+    _seed_upload("keep01")
+    work = tmp_path / "keep01"
+    audio = work / "practice.wav"
+    work.mkdir(parents=True)
+    audio.write_bytes(b"RIFF")
+    monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
+    if failure == "beats":
+
+        def no_beats(*args):
+            raise RhythmError("Not enough beats were found to make a score.")
+
+        monkeypatch.setattr(jobs, "track_beats", no_beats)
+    else:
+        monkeypatch.setattr(jobs, "track_beats", lambda *args: TRACK)
+        real_write = store.write_bytes
+
+        def fail_on_score(path, content):
+            if path.name == "score.musicxml":
+                raise OSError("disk full")
+            real_write(path, content)
+
+        monkeypatch.setattr(store, "write_bytes", fail_on_score)
+
+    jobs.run_upload("keep01", audio, "piano")
+
+    payload = _sidecar("keep01", tmp_path)
+    assert payload["status"] == "done"
+    assert payload["message"] == NO_SCORE
+    assert payload["draft"] is False
+    assert payload["midi"] == "out.mid"
+    assert (work / "out.mid").read_bytes().startswith(b"MThd")
+    assert not (work / "score.musicxml").exists()
+    assert not (work / "rhythm.json").exists()
+
+
+def test_analysis_stays_in_the_transcription_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _fake_transcriber(monkeypatch, check_lock=True)
+    held = []
+
+    def fake_track(audio, start, end):
+        held.append(jobs.transcribe_lock.locked())
+        return TRACK
+
+    monkeypatch.setattr(jobs, "track_beats", fake_track)
+    _seed_upload("lock01")
+    work = tmp_path / "lock01"
+    audio = work / "practice.wav"
+    work.mkdir(parents=True)
+    audio.write_bytes(b"RIFF")
+    monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
+
+    jobs.run_upload("lock01", audio, "piano")
+
+    assert held == [True]
+    assert _sidecar("lock01", tmp_path)["draft"] is True

@@ -202,3 +202,26 @@ def test_score_endpoint_rejects_bad_requests(work_dir: Path):
     assert not_xml == 400
     assert json.loads(xml_body)["detail"] == "That is not a supported MusicXML file."
     assert list(work_dir.iterdir()) == []
+
+
+def test_generated_score_is_a_protected_draft(work_dir: Path):
+    folder = work_dir / "gen000000001"
+    folder.mkdir()
+    (folder / "out.mid").write_bytes(b"MThd\x00\x00")
+    (folder / "score.musicxml").write_bytes(SCORE)
+    (folder / "rhythm.json").write_bytes(b'{"version": 1}')
+    store.write_json(
+        folder / store.SIDECAR,
+        {"title": "Clair", "status": "done", "draft": True, "created": "2026-10-03T07:00:00+00:00"},
+    )
+    before = _folder_files(folder)
+
+    listed = {row["id"]: row for row in songs.list_songs()}
+    assert listed["gen000000001"]["draft"] is True
+
+    for path in ("/api/scores?title=Clair", "/api/songs?title=Clair"):
+        body = SCORE if "scores" in path else b'{"bpm": 90, "bar": 4, "parts": []}'
+        status, _, reply = request(main.app, "POST", path, body=body)
+        assert status == 200
+        assert json.loads(reply)["id"] == "gen000000001"
+    assert _folder_files(folder) == before
