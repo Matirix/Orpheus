@@ -59,6 +59,8 @@ def test_score_upload_preserves_bytes():
         (b"<score-partwise-extra/>", False),
         (b"", False),
         (b"<score-partwise/>\x00", False),
+        (b'<score-partwise version="4.0"><!ENTITY x "y"></score-partwise>', False),
+        (b'<score-partwise version="4.0"><!entity x "y"></score-partwise>', False),
         (
             b'<?xml version="1.0" encoding="ISO-8859-1"?><score-partwise>\xe9</score-partwise>',
             False,
@@ -178,16 +180,21 @@ def test_same_title_uploads_share_one_folder(work_dir: Path):
     assert len([p for p in work_dir.iterdir() if p.is_dir()]) == 1
 
 
-def test_storage_failure_is_reported_and_cleaned_up(work_dir: Path, monkeypatch):
+@pytest.mark.parametrize("endpoint", ["songs", "scores"])
+def test_storage_failure_is_reported_and_cleaned_up(work_dir: Path, monkeypatch, endpoint: str):
     def disk_full(src, dst):
         raise OSError("disk full")
 
     monkeypatch.setattr(store.os, "replace", disk_full)
+    if endpoint == "songs":
+        path, body = "/api/songs?title=Clair", b'{"bpm": 90, "bar": 4, "parts": []}'
+    else:
+        path, body = "/api/scores?title=Clair", SCORE
 
-    status, _, body = request(main.app, "POST", "/api/scores?title=Clair", body=SCORE)
+    status, _, reply = request(main.app, "POST", path, body=body)
 
     assert status == 507
-    assert json.loads(body)["detail"] == (
+    assert json.loads(reply)["detail"] == (
         "The song could not be saved. Check the server's free space."
     )
     assert list(work_dir.iterdir()) == []
