@@ -414,6 +414,24 @@ describe('detector lifecycle in the view', () => {
     expect(screen.queryByText('Loading piano sounds...')).toBeNull()
   })
 
+  it('clears the loading message when a cancelled Listen load fails', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    let fail: (err: Error) => void = () => {}
+    env.voiceGate = new Promise<void>((_, reject) => {
+      fail = reject
+    })
+    await press('Listen')
+    await waitFor(() => expect(env.voiceLoads).toBe(1))
+    expect(screen.getByText('Loading piano sounds...')).toBeTruthy()
+    changeSong('Twinkle Twinkle')
+    fail(new Error('load failed'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('Loading piano sounds...')).toBeNull()
+    expect(screen.queryByText('Audio failed: load failed')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Listen' })).toBeTruthy()
+  })
+
   it('stops Listen on unmount', async () => {
     const { unmount } = render(<Orpheus />)
     await press('Listen')

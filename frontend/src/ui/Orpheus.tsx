@@ -333,7 +333,12 @@ export function Orpheus() {
         }))
       }
     } catch (err) {
-      if (run !== micRunRef.current) return
+      if (run !== micRunRef.current) {
+        setStatus((s) =>
+          s.scoreText === 'Loading piano sounds...' ? { ...s, scoreText: '' } : s
+        )
+        return
+      }
       setStatus((s) => ({
         ...s,
         scoreText:
