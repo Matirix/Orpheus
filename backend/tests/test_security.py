@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import subprocess
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from starlette.requests import ClientDisconnect
 from backend.app import jobs, main, songs, store
 from backend.app.security import OriginGuard, is_allowed_origin, read_limited
 
-from .asgi import request
+from .asgi import receive_count, request
 
 ROOT = Path(__file__).resolve().parents[2]
 SAME_SITE = ("https", "192.168.1.78:8443")
@@ -90,6 +91,14 @@ def test_foreign_upload_is_rejected_before_it_is_read(work_dir: Path, monkeypatc
     assert body == b'{"detail":"This request came from another website."}'
     assert reached == []
     assert list(work_dir.iterdir()) == []
+    asks = receive_count(
+        main.app,
+        "POST",
+        "/api/transcribe?title=Song&filename=song.wav",
+        headers=[("Origin", "https://evil.test")],
+        body=b"RIFF",
+    )
+    assert asks == 0
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
@@ -210,10 +219,46 @@ def test_job_endpoints_report_when_busy(work_dir: Path, monkeypatch):
     assert message in job_body
     assert message in upload_body
     assert list(work_dir.iterdir()) == []
+    assert (
+        receive_count(
+            main.app, "POST", "/api/transcribe?title=Song&filename=song.wav", body=b"RIFF"
+        )
+        == 0
+    )
+
+
+def _cancel_mid_upload(app) -> None:
+    chunks = [{"type": "http.request", "body": b"RIF", "more_body": True}]
+
+    async def receive():
+        if chunks:
+            return chunks.pop(0)
+        raise asyncio.CancelledError()
+
+    async def send(message):
+        pass
+
+    asyncio.run(app(_upload_scope(), receive, send))
 
 
 def _disconnect_mid_upload(app) -> None:
-    scope = {
+    messages = [
+        {"type": "http.request", "body": b"RIF", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        pass
+
+    with contextlib.suppress(ClientDisconnect):
+        asyncio.run(app(_upload_scope(), receive, send))
+
+
+def _upload_scope() -> dict:
+    return {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
@@ -227,22 +272,9 @@ def _disconnect_mid_upload(app) -> None:
         "client": ("127.0.0.1", 50000),
         "server": ("testserver", 80),
     }
-    messages = [
-        {"type": "http.request", "body": b"RIF", "more_body": True},
-        {"type": "http.disconnect"},
-    ]
-
-    async def receive():
-        return messages.pop(0)
-
-    async def send(message):
-        pass
-
-    with contextlib.suppress(ClientDisconnect):
-        asyncio.run(app(scope, receive, send))
 
 
-@pytest.mark.parametrize("case", ["oversized", "empty", "disconnected"])
+@pytest.mark.parametrize("case", ["oversized", "empty", "disconnected", "cancelled"])
 def test_failed_uploads_leave_nothing_behind(case, work_dir: Path, monkeypatch):
     if case == "oversized":
         monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 4)
@@ -255,6 +287,9 @@ def test_failed_uploads_leave_nothing_behind(case, work_dir: Path, monkeypatch):
             main.app, "POST", "/api/transcribe?title=Song&filename=song.wav", body=b""
         )
         assert status == 400
+    elif case == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            _cancel_mid_upload(main.app)
     else:
         _disconnect_mid_upload(main.app)
 
@@ -271,3 +306,22 @@ def test_certificate_directory_is_private():
     private = text.index('chmod 700 "$CERT_DIR"')
     first_key = text.index('-keyout "$CERT_DIR/ca-key.pem"')
     assert made < private < first_key
+
+
+def test_upload_write_failure_is_reported(work_dir: Path, monkeypatch):
+    real_prepare = jobs.prepare_upload
+
+    def unwritable(name):
+        job_id, _ = real_prepare(name)
+        return job_id, work_dir / job_id / "missing" / name
+
+    monkeypatch.setattr(main, "prepare_upload", unwritable)
+
+    status, _, body = request(
+        main.app, "POST", "/api/transcribe?title=Song&filename=song.wav", body=b"RIFF"
+    )
+
+    assert status == 500
+    assert json.loads(body) == {"detail": "The upload could not be saved."}
+    assert jobs.jobs == {}
+    assert list(work_dir.iterdir()) == []

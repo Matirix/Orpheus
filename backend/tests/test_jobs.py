@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -310,8 +311,18 @@ def test_run_upload_records_a_failure_and_keeps_the_record(tmp_path, monkeypatch
     assert (tmp_path / "up003" / "job.json").exists()
 
 
+class _SlowRegistry(dict):
+    """Widens the race: each reader sees the same snapshot before anyone adds a job."""
+
+    def values(self):
+        snapshot = list(super().values())
+        time.sleep(0.005)
+        return snapshot
+
+
 def test_active_job_limit_is_atomic(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "jobs", _SlowRegistry())
     # Only the worker thread is replaced; the test's own threads are real.
     monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
     barrier = threading.Barrier(10)
@@ -590,3 +601,15 @@ def test_drops_partial_downloads(tmp_path):
     jobs._drop_audio(tmp_path)
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["job.json", "out.mid"]
+
+
+def test_start_upload_needs_a_reservation(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    audio = tmp_path / "practice.wav"
+
+    with pytest.raises(RuntimeError):
+        jobs.start_upload("missing", audio, "practice")
+    _seed("queued1")
+    with pytest.raises(RuntimeError):
+        jobs.start_upload("queued1", audio, "practice")

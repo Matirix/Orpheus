@@ -18,6 +18,30 @@ def request(
     Each item of `body` is sent as its own chunk. After the last chunk, the
     app's next receive() reports a disconnect.
     """
+    status, response_headers, response_body, _ = _exchange(app, method, path, headers, body, scheme)
+    return status, response_headers, response_body
+
+
+def receive_count(
+    app: Any,
+    method: str,
+    path: str,
+    *,
+    headers: list[tuple[str, str]] | None = None,
+    body: bytes | list[bytes] = b"",
+) -> int:
+    """How many times the app asked for the request body. A refused request asks for none."""
+    return _exchange(app, method, path, headers, body, "http")[3]
+
+
+def _exchange(
+    app: Any,
+    method: str,
+    path: str,
+    headers: list[tuple[str, str]] | None,
+    body: bytes | list[bytes],
+    scheme: str,
+) -> tuple[int, dict[str, str], bytes, int]:
     route, _, query = path.partition("?")
     chunks = [body] if isinstance(body, bytes) else list(body)
     sent_headers = list(headers or [])
@@ -45,7 +69,11 @@ def request(
         for index, chunk in enumerate(chunks)
     ] or [{"type": "http.request", "body": b"", "more_body": False}]
 
+    asks = 0
+
     async def receive() -> dict[str, Any]:
+        nonlocal asks
+        asks += 1
         if pending:
             return pending.pop(0)
         return {"type": "http.disconnect"}
@@ -67,4 +95,4 @@ def request(
                 response_headers[name.decode("latin-1").lower()] = value.decode("latin-1")
         elif message["type"] == "http.response.body":
             response_body += message.get("body", b"")
-    return status, response_headers, response_body
+    return status, response_headers, response_body, asks
