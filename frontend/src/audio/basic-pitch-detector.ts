@@ -108,12 +108,8 @@ function describeInput(track: MediaStreamTrack): string {
 export class BasicPitchDetector implements NoteDetector {
   private readonly notesCbs = new Set<(sounding: Set<number>) => void>()
   private readonly eventCbs = new Set<(event: NoteOnEvent) => void>()
-  private readonly progressCbs = new Set<
-    (progress: DetectionProgress) => void
-  >()
-  private readonly levelCbs = new Set<
-    (rms: number, peak: number, time: number) => void
-  >()
+  private readonly progressCbs = new Set<(progress: DetectionProgress) => void>()
+  private readonly levelCbs = new Set<(rms: number, peak: number, time: number) => void>()
   private readonly startedCbs = new Set<(inputLabel: string) => void>()
   private readonly interruptedCbs = new Set<(reason: string) => void>()
   private readonly model: PitchModel
