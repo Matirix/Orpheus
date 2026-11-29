@@ -275,3 +275,22 @@ def test_saves_run_off_the_event_loop(work_dir: Path, monkeypatch, endpoint: str
 
     assert status == 200
     assert threads and threads[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize("upload", ["score", "song"])
+@pytest.mark.parametrize("conversion_id", ["000000000000", "zzzzzzzzzzzz"])
+def test_upload_prefers_its_own_folder_over_a_transcription(
+    work_dir: Path, upload: str, conversion_id: str
+):
+    first = _save(upload, "Clair")
+    conversion = work_dir / conversion_id
+    conversion.mkdir()
+    (conversion / "out.mid").write_bytes(b"MThd")
+    store.write_json(conversion / store.SIDECAR, {"title": "Clair", "status": "done"})
+    before = _folder_files(conversion)
+    payload = "score.musicxml" if upload == "score" else "song.json"
+    (work_dir / first / payload).write_bytes(b"old")
+
+    assert _save(upload, "Clair") == first
+    assert (work_dir / first / payload).read_bytes() != b"old"
+    assert _folder_files(conversion) == before

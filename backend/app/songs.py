@@ -89,9 +89,10 @@ def find_song(song_id: str) -> tuple[Path, str] | None:
 
 
 def _folder_for_title(title: str) -> Path | None:
-    """The existing folder already named `title`, if there is one."""
+    """The folder named `title`, if any. An upload's own folder wins over a transcription's."""
     if not WORK_DIR.is_dir():
         return None
+    transcription = None
     for path in sorted(WORK_DIR.iterdir()):
         if not path.is_dir():
             continue
@@ -99,9 +100,12 @@ def _folder_for_title(title: str) -> Path | None:
         # A conversion still owns its folder before its MIDI exists.
         if meta.get("status") in ("queued", "running") and not (path / "out.mid").is_file():
             continue
-        if _title_of(path, meta) == title:
+        if _title_of(path, meta) != title:
+            continue
+        if not (path / "out.mid").is_file():
             return path
-    return None
+        transcription = transcription or path
+    return transcription
 
 
 def save_song(title: str, song: dict[str, Any]) -> str:
