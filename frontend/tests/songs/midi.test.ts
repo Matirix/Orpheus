@@ -49,6 +49,30 @@ describe('midi parser', () => {
     expect(song.bpmTrusted).toBe(true)
   })
 
+  it('fills in beat 0 and keeps the last change on a beat', async () => {
+    const { Midi } = await import('@tonejs/midi')
+    const midi = new Midi()
+    const q = midi.header.ppq
+    midi.header.tempos.push({ ticks: q * 2, bpm: 60 })
+    midi.header.tempos.push({ ticks: q * 2, bpm: 120 })
+    midi.header.timeSignatures.push({ ticks: q * 4, timeSignature: [3, 4] })
+    midi.header.timeSignatures.push({ ticks: q * 4, timeSignature: [6, 8] })
+    midi.header.update()
+    midi.addTrack().addNote({ midi: 60, ticks: 0, durationTicks: q * 8 })
+
+    const song = await parseMidi(midi.toArray().buffer)
+
+    expect(song.meters).toEqual([
+      { beat: 0, numerator: 4, denominator: 4 },
+      { beat: 4, numerator: 6, denominator: 8 },
+    ])
+    expect(song.tempos).toEqual([
+      { beat: 0, bpm: 120 },
+      { beat: 2, bpm: 120 },
+    ])
+    expect(song.bpm).toBe(120)
+  })
+
   it('does not trust the tempo of a raw transcription', async () => {
     const bytes = await changingMidi()
 

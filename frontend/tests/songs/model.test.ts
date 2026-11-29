@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   buildMeasures,
   createSong,
+  meterAt,
   meterBeats,
   normalizeSong,
   pulseBeats,
@@ -101,6 +102,27 @@ describe('song model', () => {
     expect(song.measures).toEqual([{ number: '1', startBeat: 0, beats: 4 }])
   })
 
+  it('finds the meter at a beat', () => {
+    const song = createSong({
+      source: 'midi',
+      bpm: 120,
+      bpmTrusted: true,
+      meters: [
+        { beat: 0, numerator: 4, denominator: 4 },
+        { beat: 8, numerator: 3, denominator: 4 },
+      ],
+      parts: [],
+    })
+    const numeratorAt = (beat: number) => meterAt(song, beat).numerator
+
+    expect(numeratorAt(-1)).toBe(4) // before the first meter
+    expect(numeratorAt(0)).toBe(4)
+    expect(numeratorAt(7.9)).toBe(4) // before the change
+    expect(numeratorAt(8 - 1e-7)).toBe(3) // within the tolerance
+    expect(numeratorAt(8)).toBe(3)
+    expect(numeratorAt(20)).toBe(3)
+  })
+
   it('migrates v1 songs', () => {
     const v1 = (bar: number) => ({
       bpm: 80,
@@ -159,6 +181,10 @@ describe('song model', () => {
           { beat: 0, numerator: 4, denominator: 4 },
           { beat: 8, numerator: 3, denominator: 4 },
         ],
+        tempos: [
+          { beat: 0, bpm: 120 },
+          { beat: 4, bpm: 90 },
+        ],
         parts: [
           {
             name: 'Melody',
@@ -173,6 +199,7 @@ describe('song model', () => {
     interface Raw {
       version: unknown
       meters: { beat: unknown }[]
+      tempos: { beat: unknown }[]
       parts: { notes: { id: unknown; midi: unknown; beats: unknown }[] }[]
     }
     const edit = (change: (json: Raw) => void): unknown => {
@@ -189,6 +216,7 @@ describe('song model', () => {
     expect(normalizeSong(edit((j) => (first(j).beats = 0)))).toBeNull()
     expect(normalizeSong(edit((j) => (j.meters = [])))).toBeNull()
     expect(normalizeSong(edit((j) => j.meters.reverse()))).toBeNull()
+    expect(normalizeSong(edit((j) => j.tempos.reverse()))).toBeNull()
     expect(normalizeSong(edit((j) => (j.meters[1]!.beat = 0)))).toBeNull()
     expect(normalizeSong(edit((j) => (j.parts[0]!.notes[1]!.id = first(j).id)))).toBeNull()
   })
