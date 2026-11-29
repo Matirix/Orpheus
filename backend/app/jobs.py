@@ -179,8 +179,8 @@ def run_job(job_id: str, url: str, model: str, start: float, end: float):
     if get_job(job_id) is None:
         return
     work = WORK_DIR / job_id
-    work.mkdir(parents=True, exist_ok=True)
     try:
+        work.mkdir(parents=True, exist_ok=True)
         _update(job_id, status="running", message="Downloading audio...")
         audio, title = download_audio(url, work)
         _update(job_id, title=title, message="Waiting for the transcriber...")

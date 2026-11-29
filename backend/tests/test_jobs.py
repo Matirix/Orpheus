@@ -388,6 +388,12 @@ def test_start_failures_release_the_slot(tmp_path, monkeypatch):
     failed = [j for j in jobs.jobs.values() if j.get("url")]
     assert [j["status"] for j in failed] == ["error"]
 
+    # A folder that cannot be made: the job fails and its slot is released.
+    monkeypatch.setattr(jobs, "WORK_DIR", blocker)
+    _seed("stuck01")
+    jobs.run_job("stuck01", "https://youtu.be/abc", "piano", 0, 0)
+    assert jobs.get_job("stuck01")["status"] == "error"
+
 
 def test_cancel_never_deletes_a_started_job(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
