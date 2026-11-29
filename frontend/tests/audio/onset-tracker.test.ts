@@ -96,6 +96,30 @@ describe('OnsetTracker', () => {
       4
     )
     expect(second.events).toHaveLength(0)
+
+    // Both strikes of the first pass are recent. A later peak must match either, not only the newest.
+    const many = new OnsetTracker()
+    many.reset(0)
+    expect(
+      many.process(
+        windowAt(0, [
+          { frame: 160, midi: 60 },
+          { frame: 167, midi: 60 },
+        ]),
+        0.5,
+        4
+      ).events
+    ).toHaveLength(2)
+    expect(
+      many.process(
+        windowAt(86, [
+          { frame: 161, midi: 60 },
+          { frame: 167, midi: 60 },
+        ]),
+        0.5,
+        4
+      ).events
+    ).toHaveLength(0)
   })
 
   it('keeps repeated strikes separate', () => {
@@ -118,7 +142,7 @@ describe('OnsetTracker', () => {
   it('finds every onset at any supported pass period', () => {
     // Eight notes about 150 ms apart on the frame grid.
     const strikes = Array.from({ length: 8 }, (_, i) => ({
-      frame: 40 + 13 * i,
+      frame: 120 + 13 * i,
       midi: 60 + i,
     }))
 
@@ -127,7 +151,7 @@ describe('OnsetTracker', () => {
         const tracker = new OnsetTracker()
         tracker.reset(0)
         const found = []
-        for (let start = offset; start <= 200; start += period) {
+        for (let start = offset; start <= 330; start += period) {
           found.push(
             ...tracker.process(windowAt(start, strikes), 0.5, 4).events
           )
@@ -144,6 +168,24 @@ describe('OnsetTracker', () => {
     }
   })
 
+  it('picks the last frame of a plateau and caps confidence', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+    const onsets = new Float32Array(MODEL_FRAMES * MODEL_PITCHES)
+    onsets[50 * MODEL_PITCHES + 39] = 1.2
+    onsets[51 * MODEL_PITCHES + 39] = 1.2
+
+    const { events } = tracker.process(
+      { onsets, startTime: 0, capturedFrom: 0 },
+      0.5,
+      4
+    )
+
+    expect(events).toHaveLength(1)
+    expect(events[0]?.time).toBeCloseTo(51 * HOP_S, 9)
+    expect(events[0]?.confidence).toBe(1)
+  })
+
   it('recovers an onset delayed by the right edge', () => {
     const tracker = new OnsetTracker()
     tracker.reset(0)
@@ -155,6 +197,14 @@ describe('OnsetTracker', () => {
     const later = tracker.process(windowAt(86, strikes), 0.5, 4)
     expect(later.events).toHaveLength(1)
     expect(later.events[0]?.time).toBeCloseTo(168 * HOP_S, 9)
+
+    // Frame 162 is in the last 100 ms of the first pass, so it is not final yet.
+    const late = new OnsetTracker()
+    late.reset(0)
+    const first = late.process(windowAt(0, []), 0.5, 4)
+    expect(first.progress.finalizedUntil).toBeLessThan(162 * HOP_S)
+    const found = late.process(windowAt(86, [{ frame: 162, midi: 64 }]), 0.5, 4)
+    expect(found.events).toHaveLength(1)
   })
 
   it('never sends an event behind its watermark', () => {
@@ -206,6 +256,13 @@ describe('OnsetTracker', () => {
         )
       ).toBe(true)
     }
+
+    // Exact boundary: a peak at the watermark was already final, so it is not sent.
+    const boundary = new OnsetTracker()
+    boundary.reset(50 * HOP_S)
+    expect(
+      boundary.process(windowAt(0, [{ frame: 50, midi: 60 }]), 0.5, 4).events
+    ).toHaveLength(0)
   })
 
   it('reports unanalysed audio once', () => {
@@ -231,7 +288,7 @@ describe('OnsetTracker', () => {
     tracker.reset(0)
     const padded: OnsetWindow = {
       onsets: new Float32Array(MODEL_FRAMES * MODEL_PITCHES),
-      startTime: -1,
+      startTime: -0.05,
       capturedFrom: 0,
     }
 
@@ -251,5 +308,13 @@ describe('OnsetTracker', () => {
       gap: { from: 2, to: 3 },
     })
     expect(tracker.skipTo(2.5)).toEqual({ finalizedUntil: 3, gap: null })
+
+    // reset() forgets recent events, so the same peak is sent again.
+    const again = new OnsetTracker()
+    again.reset(0)
+    const window = windowAt(0, [{ frame: 100, midi: 60 }])
+    expect(again.process(window, 0.5, 4).events).toHaveLength(1)
+    again.reset(0)
+    expect(again.process(window, 0.5, 4).events).toHaveLength(1)
   })
 })

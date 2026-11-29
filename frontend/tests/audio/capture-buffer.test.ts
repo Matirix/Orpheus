@@ -68,6 +68,16 @@ describe('CaptureBuffer', () => {
     const backward = buffer.push(batch(1000, 0.5))
     expect(backward.restarted).toBe(true)
     expect(buffer.snapshot()?.capturedFrom).toBe(1000 / IN_RATE)
+
+    // At 22,050 Hz nothing is resampled, so the newest samples are the restarted batch alone.
+    const raw = new CaptureBuffer(22050)
+    for (let f = 0; f < 4; f++) raw.push(batch(f * 512, 0.5))
+    const restarted = raw.push(batch(2048 + 3 * 22050, 0.25))
+    const snap = raw.snapshot()
+    expect(restarted.restarted).toBe(true)
+    expect(snap?.endTime).toBeCloseTo((2048 + 3 * 22050 + 512) / 22050, 9)
+    expect(snap?.samples.at(-512)).toBe(0.25)
+    expect(snap?.samples.at(-513)).toBe(0)
   })
 
   it('reports no snapshot before any output, and restarts on the first batch', () => {

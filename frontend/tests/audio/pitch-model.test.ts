@@ -107,6 +107,15 @@ describe('PitchModel', () => {
 
     expect(tf.memory().numTensors).toBe(before)
     expect(extra.every((t) => t.isDisposed)).toBe(true)
+
+    // Two outputs of the wrong size.
+    const small = [tf.zeros([1, 10]), tf.zeros([1, 10])]
+    graph.execute.mockImplementationOnce(() => small)
+    await expect(model.run(silence())).rejects.toThrow(
+      'Model output has 10 values'
+    )
+    expect(small.every((t) => t.isDisposed)).toBe(true)
+    expect(tf.memory().numTensors).toBe(before)
     model.dispose()
   })
 
@@ -166,6 +175,8 @@ describe('PitchModel', () => {
 
     await model.load()
     expect(loader).toHaveBeenCalledTimes(2)
+    // The warm-up ran once, on the successful load.
+    expect(graph.execute).toHaveBeenCalledTimes(1)
     model.dispose()
   })
 
