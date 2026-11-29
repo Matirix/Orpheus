@@ -594,11 +594,14 @@ describe('detector lifecycle', () => {
         feedLoud(0.5, batches)
         off()
       })
-      await detector
+      const result = await detector
         .start(context as unknown as AudioContext)
-        .catch((err: unknown) => {
-          expect(err).toMatchObject({ name: 'AbortError' })
-        })
+        .then(
+          () => 'started',
+          (err: unknown) => err
+        )
+      if (kind === 'level') expect(result).toMatchObject({ name: 'AbortError' })
+      else expect(result).toBe('started')
       await vi.advanceTimersByTimeAsync(100)
 
       expect(first).toHaveBeenCalledTimes(1)
