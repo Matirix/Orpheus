@@ -69,6 +69,7 @@ def test_score_upload_preserves_bytes():
         (b'<!DOCTYPE score-partwise [ <!ENTITY x "y"> ]><score-partwise/>', False),
         (b'<!ENTITY x "y"><score-partwise/>', False),
         (b"<!DOCTYPE a><!DOCTYPE b><score-partwise/>", False),
+        (b"<!DOCTYPE score-partwise [ <!ELEMENT x ANY> ]><score-partwise/>", False),
         (b"<score-partwise/>" + b" " * (5 * 1024 * 1024), False),
     ],
 )
