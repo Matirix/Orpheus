@@ -47,11 +47,14 @@ def _splits(groups: Sequence[Sequence[ScoreNote]], overrides: Mapping[str, Hand]
     """The number of notes given to the left hand in each group."""
     layers: list[list[_State]] = []
     previous = [_State(0.0, LEFT_START, RIGHT_START, -1)]
+    target = 0
     for group in groups:
         layer: list[_State] = []
         for split in range(len(group) + 1):
             best: _State | None = None
-            for k, state in enumerate(previous):
+            # Equal costs: the split closest to the number of low notes, then the smaller split.
+            for k in sorted(range(len(previous)), key=lambda s: (abs(s - target), s)):
+                state = previous[k]
                 step, left, right = _step(group, split, state, overrides)
                 candidate = _State(state.cost + step, left, right, k)
                 if best is None or candidate.cost < best.cost - TOLERANCE:
@@ -60,9 +63,8 @@ def _splits(groups: Sequence[Sequence[ScoreNote]], overrides: Mapping[str, Hand]
             layer.append(best)
         layers.append(layer)
         previous = layer
+        target = sum(1 for note in group if note.source.midi < MIDDLE_C)
 
-    target = sum(1 for note in groups[-1] if note.source.midi < MIDDLE_C) if groups else 0
-    # Equal costs: the split closest to the number of low notes, then the smaller split.
     last = min(range(len(previous)), key=lambda s: (round(previous[s].cost, 9), abs(s - target), s))
     splits = [0] * len(groups)
     for i in range(len(groups) - 1, -1, -1):

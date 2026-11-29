@@ -56,3 +56,12 @@ def test_overrides_are_exact():
     assert _hands(notes)[2] == "right"
     assert _hands(notes)[3] == "left"
     assert [n.source.id for n in notes] == ["n0", "n1", "n2", "n3"]
+
+
+def test_equal_costs_follow_middle_c():
+    # Both 57 and 58 cost the same on either hand; the target is two low notes, so they go left.
+    notes = _notes([(0, 57), (0, 58), (24, 45), (24, 70)])
+
+    assign_hands(notes, {})
+
+    assert _hands(notes) == ["left", "left", "left", "right"]
