@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   buildMeasures,
   createSong,
+  isSupportedMeter,
+  measureCount,
   meterAt,
   meterBeats,
   normalizeSong,
@@ -189,6 +191,17 @@ describe('song model', () => {
     })
     expect(normalizeSong(saved(5000))).not.toBeNull()
     expect(normalizeSong(saved(5001))).toBeNull()
+  })
+
+  it('checks every meter limit and stops counting early', () => {
+    const ok = (numerator: number, denominator = 4) => isSupportedMeter({ numerator, denominator })
+    expect([1, 32].map((n) => ok(n))).toEqual([true, true])
+    expect([0, -1, 1.5, 33, NaN].map((n) => ok(n))).toEqual([false, false, false, false, false])
+    expect([1, 2, 4, 8, 16, 32].every((d) => ok(4, d))).toBe(true)
+    expect([0, 3, 64].some((d) => ok(4, d))).toBe(false)
+
+    // This would need 1,000,000 measures. Counting stops just past the limit.
+    expect(measureCount([{ beat: 0, numerator: 4, denominator: 4 }], 4_000_000)).toBe(5001)
   })
 
   it('accepts a song of 5000 measures', () => {
