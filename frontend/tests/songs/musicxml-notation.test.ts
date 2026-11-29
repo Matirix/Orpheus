@@ -66,6 +66,13 @@ function score(parts: string[], names?: string[]): string {
 <score-partwise version="3.1"><part-list>${list}</part-list>${body}</score-partwise>`
 }
 
+/** Parses a score and checks that the saved-song check accepts it unchanged. */
+function parseChecked(xml: string) {
+  const song = parseMusicXML(xml)
+  expect(normalizeSong(song)).toEqual(song)
+  return song
+}
+
 /** A one-part score whose measures are given in order. */
 function onePart(...measures: string[]): string {
   return score([measures.join('')])
@@ -155,7 +162,7 @@ describe('musicxml notation', () => {
       ),
     ])
 
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
 
     expect(song.parts[0]?.notes.map((n) => n.symbolIds[0])).toEqual([
       'n1',
@@ -167,7 +174,7 @@ describe('musicxml notation', () => {
     const ids = noteIds(song.notation?.xml ?? '')
     expect(ids).toHaveLength(5)
     expect(new Set(ids).size).toBe(ids.length)
-    expect(parseMusicXML(xml).notation).toEqual(song.notation)
+    expect(parseChecked(xml).notation).toEqual(song.notation)
   })
 
   it('keeps notation and links practice notes to it', () => {
@@ -188,7 +195,7 @@ describe('musicxml notation', () => {
       ),
     ])
 
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
     const notation = song.notation?.xml ?? ''
 
     for (const tag of ['<rest', '<beam', '<dot', '<tie', '<accidental>sharp</accidental>', '<voice>2</voice>']) {
@@ -205,7 +212,7 @@ describe('musicxml notation', () => {
       measure('1', attributes({ divisions: 3, time: '4/4' }) + note('C4', 1) + note('D4', 1) + note('E4', 1)),
     ])
 
-    const starts = parseMusicXML(xml).parts[0]?.notes.map((n) => n.startBeat) ?? []
+    const starts = parseChecked(xml).parts[0]?.notes.map((n) => n.startBeat) ?? []
 
     expect(starts[1]).toBeCloseTo(1 / 3, 6)
     expect(starts[2]).toBeCloseTo(2 / 3, 6)
@@ -223,7 +230,7 @@ describe('musicxml notation', () => {
       measure('1', attributes({ divisions: 2 }) + note(null, 2)) + measure('2', note('G3', 4)),
     ])
 
-    const song = parseMusicXML(xml)
+    const song = parseChecked(xml)
 
     expect(song.meters).toEqual([
       { beat: 0, numerator: 4, denominator: 4 },
@@ -244,7 +251,7 @@ describe('musicxml notation', () => {
   })
 
   it('joins ties without joining repeated passes', () => {
-    const song = parseMusicXML(TIE_AND_REPEAT)
+    const song = parseChecked(TIE_AND_REPEAT)
     const c4 = song.parts[0]?.notes.filter((n) => n.midi === 60) ?? []
 
     // Each pass gets its own note; the tie inside a pass is one note with both symbols.
@@ -270,7 +277,7 @@ describe('musicxml notation', () => {
       ),
     ])
 
-    const c4 = parseMusicXML(xml).parts[0]?.notes.filter((n) => n.midi === 60) ?? []
+    const c4 = parseChecked(xml).parts[0]?.notes.filter((n) => n.midi === 60) ?? []
 
     expect(c4.length).toBe(2)
     const right = c4.find((n) => n.hand === 'right')
@@ -294,7 +301,7 @@ describe('musicxml notation', () => {
       ['Piano', 'Piano LH', 'Piano R.H.', 'Melody']
     )
 
-    const parts = parseMusicXML(xml).parts
+    const parts = parseChecked(xml).parts
 
     expect(parts[0]?.notes.map((n) => n.hand)).toEqual(['right', 'left'])
     expect(parts[1]?.notes[0]?.hand).toBe('left')
@@ -313,7 +320,7 @@ describe('musicxml notation', () => {
           note('D4', 2),
       ),
     ])
-    const sound = parseMusicXML(soundXml)
+    const sound = parseChecked(soundXml)
     expect(sound.bpm).toBe(90)
     expect(sound.bpmTrusted).toBe(true)
     expect(sound.tempos).toEqual([
@@ -330,19 +337,19 @@ describe('musicxml notation', () => {
             note('C4', 4),
         ),
       ])
-    expect(parseMusicXML(metronome('quarter', 60, '<beat-unit-dot/>')).bpm).toBe(90)
-    expect(parseMusicXML(metronome('eighth', 120)).bpm).toBe(60)
-    expect(parseMusicXML(metronome('half', 50)).bpm).toBe(100)
-    expect(parseMusicXML(metronome('quarter', 60, '<beat-unit-dot/><beat-unit-dot/>')).bpm).toBeCloseTo(105, 6)
+    expect(parseChecked(metronome('quarter', 60, '<beat-unit-dot/>')).bpm).toBe(90)
+    expect(parseChecked(metronome('eighth', 120)).bpm).toBe(60)
+    expect(parseChecked(metronome('half', 50)).bpm).toBe(100)
+    expect(parseChecked(metronome('quarter', 60, '<beat-unit-dot/><beat-unit-dot/>')).bpm).toBeCloseTo(105, 6)
 
-    const plain = parseMusicXML(
+    const plain = parseChecked(
       score([measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 4))])
     )
     expect(plain.bpm).toBe(100)
     expect(plain.bpmTrusted).toBe(false)
     expect(plain.tempos).toEqual([{ beat: 0, bpm: 100 }])
 
-    const late = parseMusicXML(
+    const late = parseChecked(
       score([measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 2) + '<sound tempo="120"/>' + note('D4', 2))])
     )
     expect(late.tempos).toEqual([
@@ -375,7 +382,7 @@ describe('musicxml notation', () => {
       ['Piano', 'Other']
     )
 
-    const warnings = parseMusicXML(xml).warnings
+    const warnings = parseChecked(xml).warnings
 
     expect(warnings.filter((w) => w.startsWith('Da capo'))).toHaveLength(1)
     expect(warnings.filter((w) => w.startsWith('Some notes'))).toHaveLength(1)
@@ -413,6 +420,11 @@ describe('musicxml notation', () => {
         'No playable piano notes were found.',
       ],
       [
+        'a measure too long to play',
+        score([measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 20004))]),
+        'That score could not be read as a song.',
+      ],
+      [
         'an unsupported meter',
         score([measure('1', attributes({ divisions: 1, time: '33/4' }) + note('C4', 4))]),
         'Meter 33/4 is not supported',
@@ -437,11 +449,11 @@ describe('musicxml notation', () => {
       measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 4)),
     ]).replace('<score-partwise', '<!-- <!ENTITY x "y"> -->\n<score-partwise')
 
-    expect(parseMusicXML(xml).parts[0]?.notes.length).toBe(1)
+    expect(parseChecked(xml).parts[0]?.notes.length).toBe(1)
   })
 
   it('plays the first and second endings in order', () => {
-    const song = parseMusicXML(ENDINGS)
+    const song = parseChecked(ENDINGS)
     expect(song.measures.map((m) => m.number)).toEqual(['1', '2', '1', '3'])
   })
 
@@ -459,7 +471,7 @@ describe('musicxml notation', () => {
       measure('3', '<barline location="left"><ending number="1" type="stop"/></barline>' + note('E4', 4)),
       measure('4', note('F4', 4)),
     )
-    expect(parseMusicXML(closedOnLeft).measures.map((m) => m.number)).toEqual(['1', '2', '1', '3', '4'])
+    expect(parseChecked(closedOnLeft).measures.map((m) => m.number)).toEqual(['1', '2', '1', '3', '4'])
 
     // A forward repeat on the right of measure 1 starts measure 2, not measure 1.
     const forwardOnRight = onePart(
@@ -467,7 +479,7 @@ describe('musicxml notation', () => {
       measure('2', note('D4', 4) + '<barline location="right"><repeat direction="backward"/></barline>'),
       measure('3', note('E4', 4)),
     )
-    expect(parseMusicXML(forwardOnRight).measures.map((m) => m.number)).toEqual(['1', '2', '2', '3'])
+    expect(parseChecked(forwardOnRight).measures.map((m) => m.number)).toEqual(['1', '2', '2', '3'])
 
     // A forward repeat on the left of measure 2 still starts measure 2.
     const forwardOnLeft = onePart(
@@ -480,7 +492,7 @@ describe('musicxml notation', () => {
       ),
       measure('3', note('E4', 4)),
     )
-    expect(parseMusicXML(forwardOnLeft).measures.map((m) => m.number)).toEqual(['1', '2', '2', '3'])
+    expect(parseChecked(forwardOnLeft).measures.map((m) => m.number)).toEqual(['1', '2', '2', '3'])
   })
 
   it('round-trips every fixture through normalizeSong', () => {
