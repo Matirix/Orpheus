@@ -195,12 +195,10 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
     setBusy('analysing')
     setAnalyseError(null)
     setProgress(null)
-    let next: RhythmInfo | null
     try {
       await reanalyze(songId, (message) => {
         if (alive.current) setProgress(message)
       })
-      next = await getRhythm(songId)
     } catch (error) {
       if (alive.current) {
         setAnalyseError(messageOf(error))
@@ -209,14 +207,19 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
       return
     }
     if (!alive.current) return
+    let next: Loaded
+    try {
+      const fresh = await getRhythm(songId)
+      next = fresh ? { kind: 'ready', info: fresh } : { kind: 'missing' }
+    } catch (error) {
+      next = { kind: 'failed', message: messageOf(error) }
+    }
+    if (!alive.current) return
     setBusy(null)
     setProgress(null)
-    if (!next) {
-      setAnalyseError('The new beats could not be found.')
-      return
-    }
-    setLoaded({ kind: 'ready', info: next })
-    setDraft(copyOf(next.corrections))
+    setLoaded(next)
+    if (next.kind === 'ready') setDraft(copyOf(next.info.corrections))
+    if (next.kind === 'missing') setAnalyseError('The new beats could not be found.')
     try {
       await reloadSong()
     } catch {
@@ -461,12 +464,12 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
             </button>
           </div>
           {saveError && <p role="alert">{saveError}</p>}
-          {notice && <p>{notice}</p>}
 
           {analyseControls('Analyse again', changed)}
           {analysisOutput}
         </div>
       </details>
+      {notice && <p role="status">{notice}</p>}
     </section>
   )
 }

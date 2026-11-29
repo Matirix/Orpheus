@@ -196,6 +196,22 @@ describe('RhythmPanel', () => {
     expect(saveRhythm).toHaveBeenCalledWith('a', expect.objectContaining({ tempo_factor: 2 }))
     expect(reloadSong).not.toHaveBeenCalled()
     expect(screen.getByText('About 90 BPM, 4/4')).toBeInTheDocument()
+
+    // An analysis for song a finishes after song b is selected: nothing is fetched or reloaded.
+    const gate = deferred<void>()
+    vi.mocked(reanalyze).mockReturnValueOnce(gate.promise)
+    rerender(<RhythmPanel {...panelProps('a', { reloadSong })} />)
+    await screen.findByText('About 60 BPM, 4/4')
+    fireEvent.click(screen.getByRole('button', { name: 'Analyse again' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    rerender(<RhythmPanel {...panelProps('b', { reloadSong })} />)
+    await screen.findByText('About 90 BPM, 4/4')
+    const fetches = vi.mocked(getRhythm).mock.calls.length
+    await act(async () => {
+      gate.resolve()
+    })
+    expect(vi.mocked(getRhythm).mock.calls.length).toBe(fetches)
+    expect(reloadSong).not.toHaveBeenCalled()
   })
 
   it('separates saving from reloading', async () => {
@@ -345,5 +361,38 @@ describe('RhythmPanel', () => {
     fireEvent.change(screen.getByLabelText('Time signature'), { target: { value: 'detect' } })
 
     expect(screen.getByLabelText('Rhythm')).toBeEnabled()
+  })
+  it('keeps the score in step when loading new beats fails', async () => {
+    vi.mocked(getRhythm)
+      .mockResolvedValueOnce(makeInfo())
+      .mockRejectedValueOnce(new Error('The beats could not be read.'))
+    vi.mocked(reanalyze).mockResolvedValue(undefined)
+    const reloadSong = vi.fn(async () => {})
+    render(<RhythmPanel {...panelProps('a', { reloadSong })} />)
+    await screen.findByText('About 120 BPM, 4/4')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analyse again' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+
+    await waitFor(() => expect(reloadSong).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('shows a failed reload after the first analysis', async () => {
+    vi.mocked(getRhythm).mockResolvedValueOnce(null).mockResolvedValueOnce(makeInfo())
+    vi.mocked(reanalyze).mockResolvedValue(undefined)
+    const reloadSong = vi.fn(async () => {
+      throw new Error('reload failed')
+    })
+    render(<RhythmPanel {...panelProps('a', { reloadSong })} />)
+    await screen.findByRole('button', { name: 'Analyse rhythm' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analyse rhythm' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+
+    const notice = await screen.findByText(
+      'The new beats were saved, but the score did not reload. Select the song again.'
+    )
+    expect(notice.closest('details')).toBeNull()
   })
 })
