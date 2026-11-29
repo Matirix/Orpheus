@@ -23,6 +23,11 @@ NAME="$(uname -n 2>/dev/null || echo localhost)"
 SANS="IP:${LAN},IP:127.0.0.1,DNS:localhost,DNS:${NAME},DNS:${NAME}.local"
 
 mkdir -p "$CERT_DIR"
+# The CA key sits in this folder, so other local users must not be able to enter it.
+if ! chmod 700 "$CERT_DIR"; then
+  echo "host.sh: could not make $CERT_DIR private (chmod 700). Fix its permissions and rerun." >&2
+  exit 1
+fi
 
 # The CA is created once and kept: it is what the iPad trusts, and reusing it
 # is what makes the iPad install a one-time step.

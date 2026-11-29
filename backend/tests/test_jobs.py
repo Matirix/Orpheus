@@ -1,17 +1,34 @@
 import json
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from backend.app import jobs, youtube
+from backend.app import jobs, store, youtube
+from backend.app.rhythm.types import BeatTrack, RhythmError
+from backend.tests.rhythm_helpers import write_midi
+
+SCORE = [(1 + i * 0.5, 0.5, 60 + (i % 5) * 2) for i in range(16)]
+TRACK = BeatTrack(
+    tuple(i * 0.5 for i in range(40)),
+    tuple(i * 2.0 for i in range(10)),
+    "beat_this",
+)
+NO_SCORE = "Done. A score could not be made, but the song can still be played."
 
 
 @pytest.fixture(autouse=True)
-def isolated_jobs():
+def isolated_jobs(monkeypatch):
     """Each test gets an empty registry; threads from a finished test must not
-    write into the next one's assertions."""
+    write into the next one's assertions. The beat tracker never runs here."""
     jobs.jobs.clear()
+
+    def no_beat_tracker(*args):
+        raise RuntimeError("beat tracking is not available in this test")
+
+    monkeypatch.setattr(jobs, "track_beats", no_beat_tracker)
     yield
     jobs.jobs.clear()
 
@@ -292,3 +309,306 @@ def test_run_upload_records_a_failure_and_keeps_the_record(tmp_path, monkeypatch
     assert payload["message"] == "transcribe blew up"
     assert not audio.exists()
     assert (tmp_path / "up003" / "job.json").exists()
+
+
+class _SlowRegistry(dict):
+    """Widens the race: each reader sees the same snapshot before anyone adds a job."""
+
+    def values(self):
+        snapshot = list(super().values())
+        time.sleep(0.005)
+        return snapshot
+
+
+def test_active_job_limit_is_atomic(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "jobs", _SlowRegistry())
+    # Only the worker thread is replaced; the test's own threads are real.
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    barrier = threading.Barrier(10)
+    outcomes: list[str] = []
+    outcomes_lock = threading.Lock()
+
+    def attempt():
+        barrier.wait()
+        try:
+            jobs.create_job("https://youtu.be/abc")
+            outcome = "created"
+        except jobs.TooManyJobs:
+            outcome = "refused"
+        with outcomes_lock:
+            outcomes.append(outcome)
+
+    threads = [threading.Thread(target=attempt) for _ in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert outcomes.count("created") == 3
+    assert outcomes.count("refused") == 7
+    assert len(jobs.jobs) == 3
+
+
+def test_finished_jobs_free_their_slots(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    for n in range(3):
+        _seed(f"busy{n}")
+    with pytest.raises(jobs.TooManyJobs):
+        jobs.create_job("https://youtu.be/abc")
+
+    jobs._update("busy0", status="done", message="Done")
+    jobs._update("busy1", status="error", message="boom")
+    job_id = jobs.create_job("https://youtu.be/abc")
+
+    assert jobs.get_job(job_id)["status"] == "queued"
+
+
+def test_start_failures_release_the_slot(tmp_path, monkeypatch):
+    # A folder that cannot be made: the reserved slot must go back.
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_bytes(b"")
+    monkeypatch.setattr(jobs, "WORK_DIR", blocker)
+    with pytest.raises(OSError):
+        jobs.prepare_upload("song.wav")
+    assert jobs.jobs == {}
+
+    # A thread that cannot start: the job fails, its audio goes, its record stays.
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    job_id, audio = jobs.prepare_upload("practice.wav")
+    audio.write_bytes(b"RIFF")
+    with (
+        patch("backend.app.jobs.threading.Thread", side_effect=RuntimeError("no threads")),
+        pytest.raises(RuntimeError),
+    ):
+        jobs.start_upload(job_id, audio, "practice")
+
+    assert jobs.get_job(job_id)["status"] == "error"
+    assert not audio.exists()
+    payload = _sidecar(job_id, tmp_path)
+    assert payload["status"] == "error"
+    assert (tmp_path / job_id / "job.json").exists()
+
+    # A YouTube job whose thread cannot start is marked failed the same way.
+    with (
+        patch("backend.app.jobs.threading.Thread", side_effect=RuntimeError("no threads")),
+        pytest.raises(RuntimeError),
+    ):
+        jobs.create_job("https://youtu.be/abc")
+    failed = [j for j in jobs.jobs.values() if j.get("url")]
+    assert [j["status"] for j in failed] == ["error"]
+
+    # A folder that cannot be made: the job fails and its slot is released.
+    monkeypatch.setattr(jobs, "WORK_DIR", blocker)
+    _seed("stuck01")
+    jobs.run_job("stuck01", "https://youtu.be/abc", "piano", 0, 0)
+    assert jobs.get_job("stuck01")["status"] == "error"
+
+
+def test_cancel_never_deletes_a_started_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    job_id, audio = jobs.prepare_upload("practice.wav")
+    audio.write_bytes(b"RIFF")
+    jobs.start_upload(job_id, audio, "practice")
+
+    jobs.cancel_upload(job_id)
+
+    assert audio.exists()
+    assert jobs.get_job(job_id)["status"] == "queued"
+
+    unfinished, _ = jobs.prepare_upload("other.wav")
+    jobs.cancel_upload(unfinished)
+    jobs.cancel_upload(unfinished)  # a second call is harmless
+    assert not (tmp_path / unfinished).exists()
+
+    jobs._update(job_id, status="done", message="Done")
+    jobs.cancel_upload(job_id)
+    assert audio.exists()
+
+
+def test_get_job_returns_a_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _seed("copy001")
+
+    copied = jobs.get_job("copy001")
+    assert copied is not None
+    copied["status"] = "done"
+
+    assert jobs.jobs["copy001"]["status"] == "queued"
+    assert jobs.get_job("missing") is None
+
+
+def test_sidecar_updates_stay_in_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _seed("order01")
+    real_write = jobs._write_sidecar
+    first_write_started = threading.Event()
+    release_first_write = threading.Event()
+    writes: list[str] = []
+
+    def slow_first_write(job_id, job):
+        writes.append(job["status"])
+        if len(writes) == 1:
+            first_write_started.set()
+            release_first_write.wait(5)
+        real_write(job_id, job)
+
+    monkeypatch.setattr(jobs, "_write_sidecar", slow_first_write)
+    first = threading.Thread(target=jobs._update, args=("order01",), kwargs={"status": "running"})
+    first.start()
+    assert first_write_started.wait(5)
+
+    second = threading.Thread(
+        target=jobs._update, args=("order01",), kwargs={"status": "done", "message": "Done"}
+    )
+    second.start()
+    release_first_write.set()
+    first.join(5)
+    second.join(5)
+
+    assert _sidecar("order01", tmp_path)["status"] == "done"
+
+
+def _fake_transcriber(monkeypatch, check_lock=False):
+    def fake_transcribe(source, midi, model, start, end):
+        if check_lock:
+            assert jobs.transcribe_lock.locked()
+        write_midi(midi, SCORE)
+
+    monkeypatch.setattr(jobs, "transcribe", fake_transcribe)
+
+
+@pytest.mark.parametrize("kind", ["youtube", "upload"])
+def test_jobs_add_a_draft_score(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _fake_transcriber(monkeypatch)
+    seen = {}
+
+    def fake_track(audio, start, end):
+        seen.update(exists=audio.exists(), start=start, end=end)
+        return TRACK
+
+    monkeypatch.setattr(jobs, "track_beats", fake_track)
+    if kind == "youtube":
+        monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+        job_id = jobs.create_job("https://youtu.be/abc", "piano", 1.5, 9.0)
+        work = tmp_path / job_id
+
+        def fake_download(url, folder):
+            audio = folder / "clip.mp3"
+            audio.write_bytes(b"x")
+            return audio, "Fake Song"
+
+        monkeypatch.setattr(jobs, "download_audio", fake_download)
+        jobs.run_job(job_id, "https://youtu.be/abc", "piano", 1.5, 9.0)
+    else:
+        _seed_upload("draft02")
+        job_id = "draft02"
+        work = tmp_path / job_id
+        audio = work / "practice.wav"
+        work.mkdir(parents=True)
+        audio.write_bytes(b"RIFF")
+        monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
+        jobs.run_upload(job_id, audio, "piano")
+
+    expected_range = (1.5, 9.0) if kind == "youtube" else (0, 0)
+    assert (seen["start"], seen["end"]) == expected_range
+    assert seen["exists"]  # the audio was still there when the beats were found
+    payload = _sidecar(job_id, tmp_path)
+    assert payload["status"] == "done"
+    assert payload["message"] == "Done"
+    assert payload["draft"] is True
+    assert payload["start"] == expected_range[0] and payload["end"] == expected_range[1]
+    assert (work / "score.musicxml").is_file()
+    assert (work / "rhythm.json").is_file()
+    assert not (work / "clip.mp3").exists() and not (work / "practice.wav").exists()
+
+
+@pytest.mark.parametrize("failure", ["beats", "score", "cleanup"])
+def test_score_failure_keeps_the_transcription(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _fake_transcriber(monkeypatch)
+    _seed_upload("keep01")
+    work = tmp_path / "keep01"
+    audio = work / "practice.wav"
+    work.mkdir(parents=True)
+    audio.write_bytes(b"RIFF")
+    monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
+    if failure == "cleanup":
+        # Cleanup cannot delete a directory with unlink(), so the job must still finish.
+        (work / "score.musicxml").mkdir()
+        (work / "rhythm.json").write_bytes(b"{}")
+    if failure in ("beats", "cleanup"):
+
+        def no_beats(*args):
+            raise RhythmError("Not enough beats were found to make a score.")
+
+        monkeypatch.setattr(jobs, "track_beats", no_beats)
+    else:
+        monkeypatch.setattr(jobs, "track_beats", lambda *args: TRACK)
+        real_write = store.write_bytes
+
+        def fail_on_score(path, content):
+            if path.name == "score.musicxml":
+                raise OSError("disk full")
+            real_write(path, content)
+
+        monkeypatch.setattr(store, "write_bytes", fail_on_score)
+
+    jobs.run_upload("keep01", audio, "piano")
+
+    payload = _sidecar("keep01", tmp_path)
+    assert payload["status"] == "done"
+    assert payload["message"] == NO_SCORE
+    assert payload["draft"] is False
+    assert payload["midi"] == "out.mid"
+    assert (work / "out.mid").read_bytes().startswith(b"MThd")
+    if failure != "cleanup":
+        assert not (work / "score.musicxml").exists()
+    assert not (work / "rhythm.json").exists()
+
+
+def test_analysis_stays_in_the_transcription_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _fake_transcriber(monkeypatch, check_lock=True)
+    held = []
+
+    def fake_track(audio, start, end):
+        held.append(jobs.transcribe_lock.locked())
+        return TRACK
+
+    monkeypatch.setattr(jobs, "track_beats", fake_track)
+    _seed_upload("lock01")
+    work = tmp_path / "lock01"
+    audio = work / "practice.wav"
+    work.mkdir(parents=True)
+    audio.write_bytes(b"RIFF")
+    monkeypatch.setattr(jobs, "check_duration", lambda *args: None)
+
+    jobs.run_upload("lock01", audio, "piano")
+
+    assert held == [True]
+    assert _sidecar("lock01", tmp_path)["draft"] is True
+
+
+def test_drops_partial_downloads(tmp_path):
+    for name in ("a.webm.part", "b.part", "c.webm.ytdl", "out.mid", "job.json"):
+        (tmp_path / name).write_bytes(b"x")
+
+    jobs._drop_audio(tmp_path)
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["job.json", "out.mid"]
+
+
+def test_start_upload_needs_a_reservation(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    audio = tmp_path / "practice.wav"
+
+    with pytest.raises(RuntimeError):
+        jobs.start_upload("missing", audio, "practice")
+    _seed("queued1")
+    with pytest.raises(RuntimeError):
+        jobs.start_upload("queued1", audio, "practice")
