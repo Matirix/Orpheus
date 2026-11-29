@@ -1,4 +1,5 @@
 import type { NoteOnEvent } from '../audio/events'
+import { classifyExtra, type PlayedPitch } from './classify-extra'
 import {
   HIT_WINDOW_S,
   ON_TIME_S,
@@ -26,6 +27,9 @@ export class TimedJudge implements Judge {
   private readonly gaps: Gap[] = []
   private pendingCount: number
   private readonly lap: number
+  /** Matched notes from the last second, for the harmonic check. */
+  private recent: PlayedPitch[] = []
+  private newest = -Infinity
 
   constructor(notes: readonly JudgedNote[], lap: number) {
     this.lap = lap
@@ -51,6 +55,8 @@ export class TimedJudge implements Judge {
 
   onEvent(event: NoteOnEvent, beat: number): VerdictEntry[] {
     if (event.provisional) return []
+    this.newest = Math.max(this.newest, event.time)
+    this.recent = this.recent.filter((r) => r.time >= this.newest - 1)
     let best: Pending | null = null
     let bestGap = Infinity
     for (const n of this.notes) {
@@ -64,10 +70,12 @@ export class TimedJudge implements Judge {
       }
     }
     if (best === null) {
-      return [{ verdict: 'extra', midi: event.midi, beat, noteId: null, offsetMs: null, lap: this.lap }]
+      const verdict = classifyExtra(event, this.recent)
+      return [{ verdict, midi: event.midi, beat, noteId: null, offsetMs: null, lap: this.lap }]
     }
     const offset = event.time - best.expectedTime
     this.settle(best, 1)
+    this.recent.push({ midi: best.midi, time: event.time })
     const verdict =
       offset < -ON_TIME_S - 1e-9 ? 'early' : offset > ON_TIME_S + 1e-9 ? 'late' : 'hit'
     return [

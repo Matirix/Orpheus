@@ -517,15 +517,17 @@ export class GameEngine {
       if (n.state !== 0 && n.provisional) this.clearProvisional(n.id)
     }
     this.publishExpected()
+    const extra = lap.entries.filter((e) => e.verdict === 'extra').length
+    const tail = extra > 0 ? ` · ${extra} extra` : ''
     if (this.t >= 0) {
       const hits = lap.notes.filter((n) => n.state === 1).length
-      this.setScore(`Hit ${hits} / ${lap.notes.length}`)
+      this.setScore(`Hit ${hits} / ${lap.notes.length}${tail}`)
     }
     if (lap.judge.done && (lap.mode === 'wait' || this.t >= lap.endBeat)) {
       const total = lap.notes.length
       const hits = lap.notes.filter((n) => n.state === 1).length
       const pct = total ? Math.round((100 * hits) / total) : 0
-      this.setScore(`Done! ${hits} / ${total} notes (${pct}%)`)
+      this.setScore(`Done! ${hits} / ${total} notes (${pct}%)${tail}`)
       this.endRun(true)
     }
   }

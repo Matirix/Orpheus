@@ -1,4 +1,5 @@
 import type { NoteOnEvent } from '../audio/events'
+import { classifyExtra, type PlayedPitch } from './classify-extra'
 import type { Judge, JudgedNote, NoteState, VerdictEntry } from './judge'
 
 export const CHORD_ROLL_S = 3
@@ -32,6 +33,9 @@ export class WaitJudge implements Judge {
   private saved = new Map<number, number>()
   /** Played times of every accepted strike, for the repeat guard. */
   private readonly accepted: { midi: number; time: number }[] = []
+  /** Accepted chord pitches from the last second, for the harmonic check. */
+  private recent: PlayedPitch[] = []
+  private newest = -Infinity
 
   constructor(notes: readonly JudgedNote[], lap: number, chordRollSeconds: number = CHORD_ROLL_S) {
     this.lap = lap
@@ -65,6 +69,8 @@ export class WaitJudge implements Judge {
 
   onEvent(event: NoteOnEvent, beat: number): VerdictEntry[] {
     if (event.provisional || this.done) return []
+    this.newest = Math.max(this.newest, event.time)
+    this.recent = this.recent.filter((r) => r.time >= this.newest - 1)
     // a double detection of one strike must not play the next repeated note
     if (this.accepted.some((a) => a.midi === event.midi && Math.abs(a.time - event.time) < REPEAT_GUARD_S - 1e-9)) {
       return []
@@ -83,6 +89,7 @@ export class WaitJudge implements Judge {
       this.rollCheck()
       if (!this.saved.has(event.midi)) return []
       this.accepted.push({ midi: event.midi, time: event.time })
+      this.recent.push({ midi: event.midi, time: event.time })
       if (this.saved.size < group.pitches.length) return []
       this.current++
       this.saved = new Map()
@@ -95,7 +102,8 @@ export class WaitJudge implements Judge {
         lap: this.lap,
       }))
     }
-    return [{ verdict: 'extra', midi: event.midi, beat, noteId: null, offsetMs: null, lap: this.lap }]
+    const verdict = classifyExtra(event, this.recent)
+    return [{ verdict, midi: event.midi, beat, noteId: null, offsetMs: null, lap: this.lap }]
   }
 
   /** Wait mode never misses a note. */

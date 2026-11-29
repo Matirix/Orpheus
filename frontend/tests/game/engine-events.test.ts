@@ -379,3 +379,74 @@ describe('wait mode display', () => {
     expect(position()).toBeLessThanOrEqual(0)
   })
 })
+
+describe('uncertain and extra notes', () => {
+  const modes = ['timed', 'wait'] as const
+
+  it.each(modes)('uses confidence only for unmatched notes (%s)', (mode) => {
+    // a second note keeps the run going after the first is played
+    const { clock, engine } = setup(
+      [
+        { midi: 60, startBeat: 0, beats: 1 },
+        { midi: 64, startBeat: 1, beats: 1 },
+      ],
+      mode
+    )
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1
+    // a low-confidence strike that matches the expected note still counts
+    engine.handleEvent(mic(60, 1, 0.3))
+    // an unmatched low-confidence strike is unsure, not extra
+    engine.handleEvent(mic(62, 1.02, 0.3))
+    expect(engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit', 'unsure'])
+  })
+
+  it.each(modes)('does not punish uncertain notes (%s)', (mode) => {
+    const { clock, engine } = setup(
+      [
+        { midi: 60, startBeat: 0, beats: 1 },
+        { midi: 62, startBeat: 1, beats: 1 },
+      ],
+      mode
+    )
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1
+    engine.handleEvent(mic(60, 1))
+    // the octave above the note just played is a likely harmonic
+    engine.handleEvent(mic(72, 1.05, 0.9))
+    expect(engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit', 'unsure'])
+    expect(engine.getStatus().scoreText).not.toMatch(/extra/)
+    // the uncertain strike did not reset or advance anything
+    clock.time = 1.5
+    engine.handleEvent(mic(62, 1.5))
+    expect(engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit', 'unsure', 'hit'])
+  })
+
+  it('shows extra notes separately from accuracy', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1
+    engine.handleEvent(mic(60, 1))
+    engine.handleEvent(mic(65, 1.02, 0.95))
+    engine.handleEvent(mic(66, 1.03, 0.95))
+    clock.time = 3
+    engine.handleEvent(mic(70, 3, 0.95)) // ends the run with the same percentage
+    expect(engine.getStatus().scoreText).toBe('Done! 1 / 1 notes (100%) · 3 extra')
+  })
+
+  it('reports 1 correct and 87 extra when all 88 keys are pressed in a one-note song', () => {
+    const { clock, engine, keyboard } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.startPlay()
+    clock.time = 1
+    for (const key of Array.from(keyboard.querySelectorAll<HTMLElement>('.key'))) {
+      key.dispatchEvent(new Event('pointerdown'))
+    }
+    const verdicts = engine.getRunLog()?.entries.map((e) => e.verdict) ?? []
+    expect(verdicts.filter((v) => v === 'hit')).toHaveLength(1)
+    expect(verdicts.filter((v) => v === 'extra')).toHaveLength(87)
+    expect(engine.getStatus().scoreText).toBe('Hit 1 / 1 · 87 extra')
+  })
+})
