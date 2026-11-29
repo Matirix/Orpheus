@@ -125,7 +125,7 @@ async def save_song_endpoint(request: Request, title: str = Query(..., min_lengt
     if not validate_song(song):
         raise HTTPException(status_code=400, detail="That is not a song.")
     try:
-        return {"id": save_song(title, song)}
+        return {"id": await run_in_threadpool(save_song, title, song)}
     except OSError:
         logger.exception("Could not save the song %r", title)
         raise HTTPException(status_code=507, detail=NO_SPACE)

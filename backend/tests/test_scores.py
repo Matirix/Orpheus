@@ -247,3 +247,24 @@ def _save(kind: str, title: str) -> str:
     if kind == "score":
         return songs.save_score(title, SCORE)
     return songs.save_song(title, SONG)
+
+
+@pytest.mark.parametrize("endpoint", ["songs", "scores"])
+def test_saves_run_off_the_event_loop(work_dir: Path, monkeypatch, endpoint: str):
+    threads: list[int] = []
+
+    def record(*args):
+        threads.append(threading.get_ident())
+        return "saved"
+
+    if endpoint == "songs":
+        monkeypatch.setattr(main, "save_song", record)
+        status, _, _ = request(
+            main.app, "POST", "/api/songs?title=Clair", body=b'{"bpm": 90, "bar": 4, "parts": []}'
+        )
+    else:
+        monkeypatch.setattr(main, "save_score", record)
+        status, _, _ = request(main.app, "POST", "/api/scores?title=Clair", body=SCORE)
+
+    assert status == 200
+    assert threads and threads[0] != threading.get_ident()
