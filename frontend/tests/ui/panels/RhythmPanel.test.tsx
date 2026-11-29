@@ -261,6 +261,11 @@ describe('RhythmPanel', () => {
     // Cancel changes nothing; Confirm starts the analysis and shows its progress.
     fireEvent.click(screen.getByRole('button', { name: 'Analyse rhythm' }))
     expect(screen.getByText(CONFIRM)).toBeInTheDocument()
+    rerender(<RhythmPanel {...panelProps('a', { reloadSong, running: true })} />)
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(reanalyze).not.toHaveBeenCalled()
+    rerender(<RhythmPanel {...panelProps('a', { reloadSong, running: false })} />)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByText(CONFIRM)).toBeNull()
     expect(reanalyze).not.toHaveBeenCalled()
