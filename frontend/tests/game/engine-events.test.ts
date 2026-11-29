@@ -133,10 +133,17 @@ describe('song time and arrival', () => {
 
   it('reports timing as reliable only after calibration in Timed mode', () => {
     const { engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.startPlay()
+    expect(lastLogOf(engine)?.timingReliable).toBe(false)
+    engine.stopPlay()
     engine.setInputOffset(0)
     engine.startPlay()
     engine.stopPlay()
     expect(lastLogOf(engine)?.timingReliable).toBe(true)
+    engine.setMode('wait')
+    engine.startPlay()
+    engine.stopPlay()
+    expect(lastLogOf(engine)?.timingReliable).toBe(false)
   })
 })
 
@@ -223,8 +230,8 @@ describe('run ends and expected pitches', () => {
     const { clock, driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
     engine.setInputActive(true)
     engine.startPlay()
+    clock.time = 10 // long past the window, so a miss would show if abort judged notes
     engine.abortRun('Paused')
-    clock.time = 10
     driver.step(16)
     expect(lastLogOf(engine)?.entries).toEqual([])
     expect(lastLogOf(engine)?.completed).toBe(false)
@@ -247,6 +254,8 @@ describe('run ends and expected pitches', () => {
     clock.time = 1.2
     driver.step(16)
     expect(calls).toEqual([[], [60], [60, 62]])
+    engine.stopPlay()
+    expect(calls.at(-1)).toEqual([])
   })
 })
 
@@ -376,7 +385,8 @@ describe('wait mode display', () => {
     expect(position()).toBeCloseTo(-1 + (1 - Math.exp(-1.25)), 3)
     // a long stall moves the display by at most the capped step, never past the note
     driver.step(5000)
-    expect(position()).toBeLessThanOrEqual(0)
+    // 0.1 s of easing from -0.2865 leaves exp(-2.5) of the distance to 0
+    expect(position()).toBeCloseTo(-Math.exp(-2.5), 3)
   })
 })
 
@@ -519,3 +529,99 @@ describe('wait mode follows the judge', () => {
     expect(entries).toEqual([['extra', 0]])
   })
 })
+
+describe('engine rules', () => {
+  it('applies the input offset to progress and gaps', () => {
+    // each case: a fresh run with the mic on and a 100 ms offset; the note is expected at 1.0 s
+    const run = () => {
+      const r = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+      r.engine.setInputOffset(100)
+      r.engine.setInputActive(true)
+      r.engine.startPlay()
+      r.clock.time = 1.5
+      return r.engine
+    }
+    // corrected progress is 1.25 s: the note is not final yet
+    const early = run()
+    early.handleProgress(progress(1.35))
+    expect(lastLogOf(early)?.entries).toEqual([])
+    early.handleProgress(progress(1.41))
+    expect(lastLogOf(early)?.entries.map((e) => e.verdict)).toEqual(['missed'])
+
+    // a gap that is inside the window only after correction makes the note unknown
+    const inside = run()
+    inside.handleProgress(progress(1.41, { from: 1.32, to: 1.38 }))
+    expect(lastLogOf(inside)?.entries.map((e) => e.verdict)).toEqual(['unknown'])
+
+    // a gap that is outside the window only after correction does not
+    const outside = run()
+    outside.handleProgress(progress(1.41, { from: 0.72, to: 0.78 }))
+    expect(lastLogOf(outside)?.entries.map((e) => e.verdict)).toEqual(['missed'])
+  })
+
+  it('ignores older progress', () => {
+    const { engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    engine.handleProgress(progress(1.2))
+    // an older progress message, with a gap, is ignored entirely
+    engine.handleProgress(progress(0.5, { from: 0.9, to: 1.1 }))
+    engine.handleProgress(progress(1.31))
+    expect(lastLogOf(engine)?.entries.map((e) => e.verdict)).toEqual(['missed'])
+  })
+
+  it('ignores strikes before the run opens', () => {
+    // Timed: the opening time is the note's expected time minus 0.3 s
+    const timed = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    timed.engine.setInputActive(true)
+    timed.engine.startPlay()
+    timed.clock.time = 0.5
+    timed.engine.handleEvent(mic(65, 0.5))
+    expect(lastLogOf(timed.engine)?.entries).toEqual([])
+
+    // Wait: a strike up to 0.15 s before the start counts; earlier ones do not
+    const onTime = setup([{ midi: 60, startBeat: 0, beats: 1 }], 'wait')
+    onTime.clock.time = 1
+    onTime.engine.startPlay()
+    onTime.engine.handleEvent(mic(60, 0.9))
+    expect(lastLogOf(onTime.engine)?.entries.map((e) => e.verdict)).toEqual(['hit'])
+
+    const tooEarly = setup([{ midi: 60, startBeat: 0, beats: 1 }], 'wait')
+    tooEarly.clock.time = 1
+    tooEarly.engine.startPlay()
+    tooEarly.engine.handleEvent(mic(60, 0.8))
+    expect(lastLogOf(tooEarly.engine)?.entries).toEqual([])
+    expect(tooEarly.engine.getStatus().playRunning).toBe(true)
+  })
+
+  it('keeps running when a subscriber fails', () => {
+    const { driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    engine.subscribe(() => {
+      throw new Error('a broken view')
+    })
+    const second = vi.fn()
+    engine.subscribe(second)
+    engine.startPlay()
+    driver.step(16)
+    expect(second).toHaveBeenCalled()
+    expect(driver.hasPendingFrame).toBe(true)
+  })
+
+  it('ends the run before changing the song or starting Listen', () => {
+    const { engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    const logs: RunLog[] = []
+    engine.onRunEnd((log) => logs.push(log))
+
+    engine.startPlay()
+    engine.setSong(testSong([{ midi: 64, startBeat: 0, beats: 1 }]))
+    expect(logs.map((l) => l.completed)).toEqual([false])
+    expect(engine.getRunLog()).toBeNull()
+
+    engine.setSong(testSong([{ midi: 60, startBeat: 0, beats: 1 }]))
+    engine.startPlay()
+    expect(engine.startDemo()).toBeNull()
+    expect(logs.map((l) => l.completed)).toEqual([false, false])
+  })
+})
+
