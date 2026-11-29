@@ -222,6 +222,9 @@ export class GameEngine {
       // Wait mode has no timed notes to move.
       if (this.lap.judge instanceof TimedJudge) {
         this.lap.judge.retime((beat) => this.songClock.timeOf(beat))
+        // the opening time follows the first note, so the count-in moves with the tempo
+        const first = this.lap.notes.find((n) => n.scored)
+        if (first) this.lap.openTime = this.songClock.timeOf(first.s) - HIT_WINDOW_S
       }
       this.publishExpected()
     }

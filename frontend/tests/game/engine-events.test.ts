@@ -450,3 +450,32 @@ describe('uncertain and extra notes', () => {
     expect(engine.getStatus().scoreText).toBe('Hit 1 / 1 · 87 extra')
   })
 })
+
+describe('tempo changes during the count-in', () => {
+  it('moves the opening time with the tempo', () => {
+    // faster: the note moves from 2.0 s to 0.67 s, so a strike at 0.67 s must count
+    const faster = setup([
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 62, startBeat: 8, beats: 1 },
+    ])
+    faster.engine.setBpm(60)
+    faster.engine.setInputActive(true)
+    faster.engine.startPlay()
+    faster.clock.time = 0.1
+    faster.engine.setBpm(200)
+    faster.clock.time = 0.67
+    faster.engine.handleEvent(mic(60, 0.67))
+    expect(faster.engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit'])
+
+    // slower: the note moves from 0.6 s to 2.6 s, so an early strike is not a player's note
+    const slower = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    slower.engine.setBpm(200)
+    slower.engine.setInputActive(true)
+    slower.engine.startPlay()
+    slower.clock.time = 0.1
+    slower.engine.setBpm(40)
+    slower.clock.time = 1
+    slower.engine.handleEvent(mic(65, 1))
+    expect(slower.engine.getRunLog()?.entries).toEqual([])
+  })
+})
