@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
-import { EMPTY_DIAGNOSTICS } from '../../src/audio/detector'
+import { EMPTY_DIAGNOSTICS, type Diagnostics } from '../../src/audio/detector'
 import type { DetectionProgress } from '../../src/audio/events'
 import { songServer, stubFetch } from '../helpers/songServer'
 
@@ -12,13 +12,18 @@ interface FakeDetector {
   disposes: number
   preloads: number
   startError: Error | null
+  diag: Partial<Diagnostics>
   emitProgress(progress: DetectionProgress): void
   emitInterrupted(reason: string): void
+  emitLevel(): void
 }
 
 const env = vi.hoisted(() => ({
   detectors: [] as FakeDetector[],
   contexts: [] as { currentTime: number }[],
+  voiceLoads: 0,
+  voiceGate: Promise.resolve() as Promise<void>,
+  voice: { triggerAttackRelease: () => {}, releaseAll: () => {} },
 }))
 
 vi.mock('../../src/audio/basic-pitch-detector', () => {
@@ -28,8 +33,10 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
     disposes = 0
     preloads = 0
     startError: Error | null = null
+    diag: Partial<Diagnostics> = {}
     private progressCbs: ((p: DetectionProgress) => void)[] = []
     private interruptedCbs: ((reason: string) => void)[] = []
+    private levelCbs: (() => void)[] = []
 
     constructor() {
       env.detectors.push(this)
@@ -58,7 +65,8 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
       this.progressCbs.push(cb)
       return () => {}
     }
-    onLevel(): () => void {
+    onLevel(cb: () => void): () => void {
+      this.levelCbs.push(cb)
       return () => {}
     }
     onStarted(): () => void {
@@ -70,7 +78,10 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
     }
     setExpected(): void {}
     getDiagnostics() {
-      return EMPTY_DIAGNOSTICS
+      return { ...EMPTY_DIAGNOSTICS, ...this.diag }
+    }
+    emitLevel(): void {
+      for (const cb of this.levelCbs) cb()
     }
     emitProgress(p: DetectionProgress): void {
       for (const cb of this.progressCbs) cb(p)
@@ -85,10 +96,11 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
 vi.mock('tone', () => ({ setContext: vi.fn() }))
 
 vi.mock('../../src/playback/sampler', () => ({
-  loadVoice: async () => ({
-    voice: { triggerAttackRelease: () => {}, releaseAll: () => {} },
-    sampled: true,
-  }),
+  loadVoice: async () => {
+    env.voiceLoads++
+    await env.voiceGate
+    return { voice: env.voice, sampled: true }
+  },
 }))
 
 class FakeAudioContext {
@@ -128,6 +140,8 @@ describe('detector lifecycle in the view', () => {
     window.localStorage.clear()
     env.detectors.length = 0
     env.contexts.length = 0
+    env.voiceLoads = 0
+    env.voiceGate = Promise.resolve()
     vi.stubGlobal('AudioContext', FakeAudioContext)
     HTMLCanvasElement.prototype.getContext = vi.fn(
       () => null
@@ -241,5 +255,100 @@ describe('detector lifecycle in the view', () => {
     unmount()
     await waitFor(() => expect(detector().stops).toBeGreaterThan(before))
     await waitFor(() => expect(detector().disposes).toBe(1))
+  })
+
+  /** Holds loadVoice() until the returned function is called. */
+  function holdVoiceLoad(): () => void {
+    let release: () => void = () => {}
+    env.voiceGate = new Promise<void>((r) => {
+      release = r
+    })
+    return () => release()
+  }
+
+  it('does not let a slow Listen load end a later Play run', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    const release = holdVoiceLoad()
+    await press('Listen')
+    await waitFor(() => expect(env.voiceLoads).toBe(1))
+    await startPlay()
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Listen' })).toBeTruthy()
+  })
+
+  it('cancels a Listen load when the song changes', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    const release = holdVoiceLoad()
+    await press('Listen')
+    await waitFor(() => expect(env.voiceLoads).toBe(1))
+    expect(screen.getByText('Loading piano sounds...')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Song'), { target: { value: 'Twinkle Twinkle' } })
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByRole('button', { name: 'Listen' })).toBeTruthy()
+    expect(screen.queryByText('Loading piano sounds...')).toBeNull()
+  })
+
+  it('stops Listen on unmount', async () => {
+    const { unmount } = render(<Orpheus />)
+    await press('Listen')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy())
+    env.voice.releaseAll = vi.fn()
+    unmount()
+    expect(env.voice.releaseAll).toHaveBeenCalled()
+  })
+
+  it('does not start a detector after the song changed', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    // no await: the song changes in the same tick as the tap
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    fireEvent.change(screen.getByLabelText('Song'), { target: { value: 'Twinkle Twinkle' } })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(detector().starts).toBe(0)
+  })
+
+  it('shows an error when audio cannot be created for Play', async () => {
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        constructor() {
+          throw new Error('no audio hardware')
+        }
+      }
+    )
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    await press('Play')
+    expect(await screen.findByText('Microphone unavailable: no audio hardware')).toBeTruthy()
+  })
+
+  it('shows an error when audio cannot be created for Listen', async () => {
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        constructor() {
+          throw new Error('no audio hardware')
+        }
+      }
+    )
+    render(<Orpheus />)
+    await press('Listen')
+    expect(await screen.findByText('Audio failed to start: no audio hardware')).toBeTruthy()
+  })
+
+  it('hides the level meter when the mic is off', async () => {
+    const { container } = render(<Orpheus />)
+    await startPlay()
+    detector().diag = { chunkCount: 9, inputLevel: 0.6 }
+    act(() => detector().emitLevel())
+    expect(container.querySelector('.meter')).toBeTruthy()
+    await press('Stop')
+    await waitFor(() => expect(container.querySelector('.meter')).toBeNull())
+    expect(screen.getByText(/chunks: 9/)).toBeTruthy()
   })
 })

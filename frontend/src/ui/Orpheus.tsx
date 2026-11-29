@@ -94,8 +94,8 @@ export function Orpheus() {
   // One detector for the whole view. Preload and Play share this promise, so the
   // model and the engine connections are made once.
   const detectorRef = useRef<Promise<NoteDetector> | null>(null)
-  // Bumped whenever the microphone is released. A Play start that sees a newer
-  // value gives up, so a release during its await cannot be undone by it.
+  // Bumped whenever a Play or Listen starts or the microphone is released. A
+  // start that sees a newer value gives up, so a later action cannot be undone by it.
   const micRunRef = useRef(0)
   const keyboardElRef = useRef<HTMLDivElement | null>(null)
   const fallingRef = useRef<HTMLCanvasElement | null>(null)
@@ -217,6 +217,7 @@ export function Orpheus() {
       })
     return () => {
       engine.stopPlay()
+      engine.stopDemo()
       releaseMic()
       dropDetector()
     }
@@ -293,28 +294,35 @@ export function Orpheus() {
     // Listen takes the audio, so a Play run and the microphone end here.
     engine.stopPlay()
     releaseMic()
-    // Resume the AudioContext synchronously from the gesture: Tone must be
-    // attached first, otherwise the resume happens after the activation expires.
-    const started = clock.start()
+    const run = micRunRef.current
     try {
-      await started
+      // clock.start() resumes the AudioContext before its first await, so the
+      // tap still counts. Tone must be attached first, or the sounds are lost.
+      await clock.start()
     } catch (err) {
-      setStatus((s) => ({
-        ...s,
-        scoreText:
-          'Audio failed to start: ' +
-          (err instanceof Error ? err.message : String(err)),
-      }))
+      if (run === micRunRef.current) {
+        setStatus((s) => ({
+          ...s,
+          scoreText:
+            'Audio failed to start: ' + (err instanceof Error ? err.message : String(err)),
+        }))
+      }
       return
     }
-
     try {
+      if (run !== micRunRef.current) return
       if (!clock.hasVoice()) {
         setStatus((s) => ({ ...s, scoreText: 'Loading piano sounds...' }))
         const { voice, sampled, error } = await loadVoice()
         clock.setVoice(voice)
         if (!sampled) {
           console.warn('Listen is using the synth fallback:', error)
+        }
+        if (run !== micRunRef.current) {
+          setStatus((s) =>
+            s.scoreText === 'Loading piano sounds...' ? { ...s, scoreText: '' } : s
+          )
+          return
         }
       }
       const refusal = engine.startDemo()
@@ -325,13 +333,12 @@ export function Orpheus() {
         }))
       }
     } catch (err) {
+      if (run !== micRunRef.current) return
       setStatus((s) => ({
         ...s,
         scoreText:
           'Audio failed: ' + (err instanceof Error ? err.message : String(err)),
       }))
-    } finally {
-      setBusy('')
     }
   }, [clock, engine, releaseMic, status.demoPlaying])
 
@@ -346,13 +353,15 @@ export function Orpheus() {
       engine.startPlay()
       return
     }
-    // Resume before any await, so the tap still counts in Safari.
-    const resumed = clock.resume()
-    resumed.catch(noop)
-    const run = micRunRef.current
+    // Starting Play also cancels any Listen that is still loading.
+    const run = ++micRunRef.current
     setBusy('Requesting microphone access...')
     try {
+      // Resume before any await, so the tap still counts in Safari.
+      const resumed = clock.resume()
+      resumed.catch(noop)
       const detector = await getDetector()
+      if (run !== micRunRef.current) throw cancelledStart()
       // start() is what prompts for the microphone. It resumes its context first.
       const started = detector.start(clock.context())
       await Promise.all([started, resumed])
@@ -472,7 +481,7 @@ export function Orpheus() {
 
   const diag = status.diagnostics
   const scoreText = status.scoreText
-  const micLive = status.playRunning || diag.chunkCount > 0
+  const micLive = status.playRunning
   const levelPct = Math.min(100, Math.round(diag.inputLevel * 100))
   const latency = (ms: number | null) => (ms === null ? 'unknown' : `${ms.toFixed(1)} ms`)
 
