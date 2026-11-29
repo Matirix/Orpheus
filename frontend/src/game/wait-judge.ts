@@ -83,6 +83,9 @@ export class WaitJudge implements Judge {
       if (earlier !== undefined) {
         this.saved.set(event.midi, Math.max(earlier, event.time))
         this.rollCheck()
+        // a repeat still counts for the repeat guard and the harmonic check
+        this.accepted.push({ midi: event.midi, time: event.time })
+        this.recent.push({ midi: event.midi, time: event.time })
         return []
       }
       this.saved.set(event.midi, event.time)

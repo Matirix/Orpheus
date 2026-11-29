@@ -119,4 +119,27 @@ describe('WaitJudge', () => {
     expect(judge.onEvent({ ...strike(60), provisional: true, source: 'expected' }, 0)).toEqual([])
     expect(judge.done).toBe(false)
   })
+
+  it('guards a repeated chord strike', () => {
+    // 60 is played again with the chord; a double detection 60 ms later must not play the next 60
+    const judge = new WaitJudge(
+      [note('a', 60, 0), note('b', 64, 0), note('c', 60, 1)],
+      0
+    )
+    judge.onEvent(strike(60, 0), 0)
+    judge.onEvent(strike(60, 1), 0)
+    judge.onEvent(strike(64, 1), 0)
+    expect(judge.targetBeat).toBe(1)
+    expect(judge.onEvent(strike(60, 1.06), 1)).toEqual([])
+    expect(judge.done).toBe(false)
+    expect(judge.targetBeat).toBe(1)
+  })
+
+  it('treats a repeated chord strike as played for harmonics', () => {
+    const judge = new WaitJudge([note('a', 60, 0), note('b', 64, 0)], 0)
+    judge.onEvent(strike(60, 0), 0)
+    judge.onEvent(strike(60, 2), 0)
+    const last = judge.onEvent({ ...strike(72, 2.02), confidence: 0.9 }, 0)
+    expect(last.map((e) => e.verdict)).toEqual(['unsure'])
+  })
 })
