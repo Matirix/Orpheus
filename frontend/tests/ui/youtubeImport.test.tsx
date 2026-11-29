@@ -1,14 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
-import type { Song } from '../../src/songs/types'
 import { json, songServer, stubFetch } from '../helpers/songServer'
+import { testSong } from '../helpers/song'
 
-const CONVERTED: Song = {
-  bpm: 90,
-  bar: 4,
-  parts: [{ name: 'Melody', notes: [{ midi: 60, startBeat: 0, beats: 1 }] }],
-}
+const CONVERTED = testSong([{ midi: 60, startBeat: 0, beats: 1 }], 90)
 
 // The point of this test is the wiring, not MIDI parsing.
 vi.mock('../../src/songs/midi', () => ({

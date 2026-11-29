@@ -7,6 +7,7 @@
  */
 
 import { fetchSong, listSongs, saveSong, type SongRow } from '../api/songs'
+import { normalizeSong } from './model'
 import { parseMidi } from './midi'
 import type { Song } from './types'
 
@@ -44,13 +45,6 @@ export function songName(title: string): string {
   return name || 'YouTube song'
 }
 
-function isSong(value: unknown): value is Song {
-  if (!value || typeof value !== 'object') return false
-  const song = value as Record<string, unknown>
-  if (!Array.isArray(song['parts'])) return false
-  return typeof song['bpm'] === 'number' && typeof song['bar'] === 'number'
-}
-
 export class SongLibrary {
   private index = new Map<string, SongRow>()
 
@@ -86,9 +80,19 @@ export class SongLibrary {
       if (!row) return null
     }
     const res = await fetchSong(row.id)
-    if (row.kind === 'midi') return parseMidi(await res.arrayBuffer())
+    // Uploaded MIDI is stored as a song, so every raw MIDI row is a transcription.
+    if (row.kind === 'midi') {
+      const buffer = await res.arrayBuffer()
+      try {
+        return await parseMidi(buffer, 'transcription')
+      } catch (err) {
+        // The startup loop loads every song, so one bad file must not hide the rest.
+        console.warn(`Could not open "${name}"`, err)
+        return null
+      }
+    }
     const body: unknown = await res.json().catch(() => null)
-    return isSong(body) ? body : null
+    return normalizeSong(body)
   }
 
   /** Stores the song under a free name and hands back the one it used. */
@@ -102,9 +106,9 @@ export class SongLibrary {
   /**
    * Move songs that only exist in this browser onto the server.
    *
-   * localStorage is cleared only once every one of them is stored there, so
-   * an unreachable backend leaves the key alone and the next start finishes
-   * the job instead of losing the songs.
+   * The key is updated only after every convertible song is stored on the
+   * server. Songs that cannot be converted stay in the key. If a save fails,
+   * the key is unchanged, so the next start finishes the job.
    */
   async migrate(): Promise<void> {
     let raw: string | null = null
@@ -128,13 +132,21 @@ export class SongLibrary {
       return
     }
 
-    for (const [name, song] of Object.entries(legacy)) {
-      if (isSong(song)) await this.save(name, song)
+    const rejected: Record<string, unknown> = {}
+    for (const [name, value] of Object.entries(legacy)) {
+      const song = normalizeSong(value)
+      if (song) await this.save(name, song)
+      else rejected[name] = value
     }
     try {
-      localStorage.removeItem(LEGACY_KEY)
+      // A song that cannot be converted may exist only here, so it is kept.
+      if (Object.keys(rejected).length > 0) {
+        localStorage.setItem(LEGACY_KEY, JSON.stringify(rejected))
+      } else {
+        localStorage.removeItem(LEGACY_KEY)
+      }
     } catch {
-      /* already moved */
+      /* the old copy is still there, so nothing is lost */
     }
   }
 }

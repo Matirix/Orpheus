@@ -1,19 +1,10 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
-import type { Song } from '../../src/songs/types'
 import { songServer, stubFetch, json } from '../helpers/songServer'
+import { testSong } from '../helpers/song'
 
-const UPLOADED: Song = {
-  bpm: 90,
-  bar: 4,
-  parts: [
-    {
-      name: 'Melody',
-      notes: [{ midi: 60, startBeat: 0, beats: 1 }],
-    },
-  ],
-}
+const UPLOADED = testSong([{ midi: 60, startBeat: 0, beats: 1 }], 90)
 
 // The bug under test was the UI never re-reading the song library after an
 // upload, not anything about MIDI parsing, so stub the parser.

@@ -64,4 +64,40 @@ describe('musicxml parser', () => {
     const song = parseMusicXML(xml)
     expect(song.parts[0]?.notes[0]?.midi).toBe(61) // C#4
   })
+
+  it('keeps the numerator and denominator', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise>
+  <part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>2</divisions><time><beats>6</beats><beat-type>8</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>3</duration></note>
+    </measure>
+  </part>
+</score-partwise>`
+    const song = parseMusicXML(xml)
+    expect(song.meters).toEqual([{ beat: 0, numerator: 6, denominator: 8 }])
+    expect(song.source).toBe('musicxml')
+  })
+
+  it('trusts only a tempo the score states', () => {
+    const body = `<score-partwise>
+  <part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>
+    </measure>
+  </part>
+</score-partwise>`
+    const unstated = parseMusicXML(`<?xml version="1.0"?>\n${body}`)
+    expect(unstated.bpm).toBe(100)
+    expect(unstated.bpmTrusted).toBe(false)
+
+    const stated = parseMusicXML(
+      `<?xml version="1.0"?>\n${body.replace('<measure number="1">', '<measure number="1"><direction><sound tempo="66"/></direction>')}`
+    )
+    expect(stated.bpm).toBe(66)
+    expect(stated.bpmTrusted).toBe(true)
+  })
 })
