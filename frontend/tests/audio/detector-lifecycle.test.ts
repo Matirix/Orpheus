@@ -83,9 +83,10 @@ class FakeContext extends FakeTarget {
 class FakeWorkletNode {
   static instances: FakeWorkletNode[] = []
   readonly name: string
-  readonly port: { onmessage: ((e: MessageEvent) => void) | null } = {
-    onmessage: null,
-  }
+  readonly port: {
+    onmessage: ((e: MessageEvent) => void) | null
+    postMessage: ReturnType<typeof vi.fn>
+  } = { onmessage: null, postMessage: vi.fn() }
   readonly disconnect = vi.fn()
 
   constructor(_ctx: unknown, name: string) {
@@ -163,7 +164,9 @@ let nextFrame = 0
  * before the first pass reads the audio.
  */
 function feedLoud(value = 0.5, batches = 10): void {
-  const node = FakeWorkletNode.instances.at(-1)
+  const node = FakeWorkletNode.instances
+    .filter((n) => n.name === 'orpheus-capture')
+    .at(-1)
   for (let i = 0; i < batches; i++) {
     const data = {
       frame: nextFrame,
