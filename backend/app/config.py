@@ -15,3 +15,8 @@ MAX_MINUTES = 15
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 AUDIO_SUFFIXES = (".wav", ".mp3")
 YOUTUBE_RE = r"^https?://((www|m|music)\.)?(youtube\.com|youtu\.be)/.*$"
+
+# Vite and the browser tests use loopback ports 5100-5199.
+DEV_ORIGIN_RE = r"^http://(localhost|127\.0\.0\.1):51\d{2}$"
+MAX_ACTIVE_JOBS = 3
+MAX_JSON_BYTES = 20 * 1024 * 1024

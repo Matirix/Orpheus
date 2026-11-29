@@ -1,4 +1,5 @@
 import json
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -292,3 +293,147 @@ def test_run_upload_records_a_failure_and_keeps_the_record(tmp_path, monkeypatch
     assert payload["message"] == "transcribe blew up"
     assert not audio.exists()
     assert (tmp_path / "up003" / "job.json").exists()
+
+
+def test_active_job_limit_is_atomic(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    # Only the worker thread is replaced; the test's own threads are real.
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    barrier = threading.Barrier(10)
+    outcomes: list[str] = []
+    outcomes_lock = threading.Lock()
+
+    def attempt():
+        barrier.wait()
+        try:
+            jobs.create_job("https://youtu.be/abc")
+            outcome = "created"
+        except jobs.TooManyJobs:
+            outcome = "refused"
+        with outcomes_lock:
+            outcomes.append(outcome)
+
+    threads = [threading.Thread(target=attempt) for _ in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert outcomes.count("created") == 3
+    assert outcomes.count("refused") == 7
+    assert len(jobs.jobs) == 3
+
+
+def test_finished_jobs_free_their_slots(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    for n in range(3):
+        _seed(f"busy{n}")
+    with pytest.raises(jobs.TooManyJobs):
+        jobs.create_job("https://youtu.be/abc")
+
+    jobs._update("busy0", status="done", message="Done")
+    jobs._update("busy1", status="error", message="boom")
+    job_id = jobs.create_job("https://youtu.be/abc")
+
+    assert jobs.get_job(job_id)["status"] == "queued"
+
+
+def test_start_failures_release_the_slot(tmp_path, monkeypatch):
+    # A folder that cannot be made: the reserved slot must go back.
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_bytes(b"")
+    monkeypatch.setattr(jobs, "WORK_DIR", blocker)
+    with pytest.raises(OSError):
+        jobs.prepare_upload("song.wav")
+    assert jobs.jobs == {}
+
+    # A thread that cannot start: the job fails, its audio goes, its record stays.
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    job_id, audio = jobs.prepare_upload("practice.wav")
+    audio.write_bytes(b"RIFF")
+    with (
+        patch("backend.app.jobs.threading.Thread", side_effect=RuntimeError("no threads")),
+        pytest.raises(RuntimeError),
+    ):
+        jobs.start_upload(job_id, audio, "practice")
+
+    assert jobs.get_job(job_id)["status"] == "error"
+    assert not audio.exists()
+    payload = _sidecar(job_id, tmp_path)
+    assert payload["status"] == "error"
+    assert (tmp_path / job_id / "job.json").exists()
+
+    # A YouTube job whose thread cannot start is marked failed the same way.
+    with (
+        patch("backend.app.jobs.threading.Thread", side_effect=RuntimeError("no threads")),
+        pytest.raises(RuntimeError),
+    ):
+        jobs.create_job("https://youtu.be/abc")
+    failed = [j for j in jobs.jobs.values() if j.get("url")]
+    assert [j["status"] for j in failed] == ["error"]
+
+
+def test_cancel_never_deletes_a_started_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+    job_id, audio = jobs.prepare_upload("practice.wav")
+    audio.write_bytes(b"RIFF")
+    jobs.start_upload(job_id, audio, "practice")
+
+    jobs.cancel_upload(job_id)
+
+    assert audio.exists()
+    assert jobs.get_job(job_id)["status"] == "queued"
+
+    unfinished, _ = jobs.prepare_upload("other.wav")
+    jobs.cancel_upload(unfinished)
+    jobs.cancel_upload(unfinished)  # a second call is harmless
+    assert not (tmp_path / unfinished).exists()
+
+    jobs._update(job_id, status="done", message="Done")
+    jobs.cancel_upload(job_id)
+    assert audio.exists()
+
+
+def test_get_job_returns_a_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _seed("copy001")
+
+    copied = jobs.get_job("copy001")
+    assert copied is not None
+    copied["status"] = "done"
+
+    assert jobs.jobs["copy001"]["status"] == "queued"
+    assert jobs.get_job("missing") is None
+
+
+def test_sidecar_updates_stay_in_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "WORK_DIR", tmp_path)
+    _seed("order01")
+    real_write = jobs._write_sidecar
+    first_write_started = threading.Event()
+    release_first_write = threading.Event()
+    writes: list[str] = []
+
+    def slow_first_write(job_id, job):
+        writes.append(job["status"])
+        if len(writes) == 1:
+            first_write_started.set()
+            release_first_write.wait(5)
+        real_write(job_id, job)
+
+    monkeypatch.setattr(jobs, "_write_sidecar", slow_first_write)
+    first = threading.Thread(target=jobs._update, args=("order01",), kwargs={"status": "running"})
+    first.start()
+    assert first_write_started.wait(5)
+
+    second = threading.Thread(
+        target=jobs._update, args=("order01",), kwargs={"status": "done", "message": "Done"}
+    )
+    second.start()
+    release_first_write.set()
+    first.join(5)
+    second.join(5)
+
+    assert _sidecar("order01", tmp_path)["status"] == "done"

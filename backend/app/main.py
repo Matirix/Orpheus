@@ -1,5 +1,5 @@
 import json
-import shutil
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -8,18 +8,39 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import APP_DIR, AUDIO_SUFFIXES, CA_PEM, MAX_UPLOAD_BYTES, WORK_DIR, YOUTUBE_RE
-from .jobs import create_job, get_job, prepare_upload, start_upload
+from .config import (
+    APP_DIR,
+    AUDIO_SUFFIXES,
+    CA_PEM,
+    DEV_ORIGIN_RE,
+    MAX_JSON_BYTES,
+    MAX_UPLOAD_BYTES,
+    YOUTUBE_RE,
+)
+from .jobs import (
+    TooManyJobs,
+    cancel_upload,
+    create_job,
+    get_job,
+    prepare_upload,
+    start_upload,
+)
+from .security import OriginGuard, read_limited
 from .songs import MEDIA_TYPES, find_song, list_songs, save_song, validate_song
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
+# Starlette runs the last middleware added first, so CORS wraps the guard.
+app.add_middleware(OriginGuard)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[],
+    allow_origin_regex=DEV_ORIGIN_RE,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -38,7 +59,10 @@ def create_job_endpoint(job: JobCreate):
         raise HTTPException(status_code=400, detail="Please paste a YouTube link.")
     if job.model not in ("piano", "transkun"):
         job.model = "piano"
-    job_id = create_job(job.url.strip(), job.model, job.start, job.end)
+    try:
+        job_id = create_job(job.url.strip(), job.model, job.start, job.end)
+    except TooManyJobs as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
     return {"id": job_id}
 
 
@@ -81,8 +105,9 @@ def get_song_endpoint(song_id: str):
 @app.post("/api/songs")
 async def save_song_endpoint(request: Request, title: str = Query(..., min_length=1)):
     """Store a song the client parsed, keyed by its name."""
+    body = await read_limited(request, MAX_JSON_BYTES)
     try:
-        song = json.loads(await request.body())
+        song = json.loads(body.decode("utf-8"))
     except ValueError:
         raise HTTPException(status_code=400, detail="That is not a song.")
     if not validate_song(song):
@@ -112,21 +137,29 @@ async def upload_audio(
     name = Path(filename).name
     if Path(name).suffix.lower() not in AUDIO_SUFFIXES:
         raise HTTPException(status_code=400, detail="Only .wav and .mp3 files can be transcribed.")
-    job_id, audio_path = prepare_upload(name)
+    try:
+        job_id, audio_path = prepare_upload(name)
+    except TooManyJobs as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
     try:
         size = 0
-        with audio_path.open("wb") as fh:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="That file is too large.")
-                fh.write(chunk)
+        try:
+            with audio_path.open("wb") as fh:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail="That file is too large.")
+                    fh.write(chunk)
+        except OSError:
+            logger.exception("Could not write the upload for job %s", job_id)
+            raise HTTPException(status_code=500, detail="The upload could not be saved.")
         if size == 0:
             raise HTTPException(status_code=400, detail="That file is empty.")
-    except HTTPException:
-        shutil.rmtree(WORK_DIR / job_id, ignore_errors=True)
+        start_upload(job_id, audio_path, title.strip() or audio_path.stem)
+    except BaseException:
+        # A disconnect can cancel this task, so this must run for any exit.
+        cancel_upload(job_id)
         raise
-    start_upload(job_id, audio_path, title.strip() or audio_path.stem)
     return {"id": job_id}
 
 
