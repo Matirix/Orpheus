@@ -1,4 +1,5 @@
-import { BasicPitch } from '@spotify/basic-pitch'
+import * as tf from '@tensorflow/tfjs'
+import { CaptureBuffer } from './capture-buffer'
 import {
   DEFAULT_DETECTOR_SETTINGS,
   EMPTY_DIAGNOSTICS,
@@ -8,22 +9,53 @@ import {
   type Unsubscribe,
 } from './detector'
 import type { DetectionProgress, NoteOnEvent } from './events'
+import { EDGE_LAG_FRAMES, OVERLAP_S, OnsetTracker } from './onset-tracker'
+import {
+  MODEL_FRAMES,
+  MODEL_LOW_MIDI,
+  MODEL_PITCHES,
+  PitchModel,
+  type ModelOutput,
+} from './pitch-model'
+import { CAPTURE_WORKLET_SRC, type CaptureBatch } from './worklet'
 
-const MODEL_URL = '/model/model.json'
-const SAMPLE_RATE = 22050
-const WINDOW = 43844
 const READBACK: Record<string, [number, number]> = {
   fast: [1, 3],
   balanced: [2, 5],
   accurate: [3, 6],
 }
+const MAX_FAILED_PASSES = 3
+const RETRY_MS = 250
+const IDLE_MS = 20
+const TOLERANCE_S = 1e-6
+const MIC_GONE = 'The microphone was disconnected. Press Play to start again.'
+const MIC_MUTED = 'The microphone was muted. Press Play to start again.'
+const AUDIO_STOPPED = 'Audio was interrupted. Press Play to start again.'
+const DETECTION_STOPPED =
+  'Note detection stopped working. Press Play to try again.'
 
-const WORKLET_SRC = `
-class Cap extends AudioWorkletProcessor {
-  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice()); return true; }
+/** One microphone run. Only the current run (matching runId) may do anything. */
+interface Capture {
+  readonly id: number
+  readonly ctx: AudioContext
+  readonly ownsCtx: boolean
+  buffer: CaptureBuffer | null
+  readonly tracker: OnsetTracker
+  stream: MediaStream | null
+  source: MediaStreamAudioSourceNode | null
+  node: AudioWorkletNode | null
+  /** End time of the newest loud batch. */
+  lastLoud: number
+  silent: boolean
+  /** Bumped on each capture restart. A pass that started earlier is ignored. */
+  epoch: number
+  /** Progress has been reported up to this time. */
+  watermark: number
+  /** Removes this run's listeners on the track and the context. */
+  readonly listeners: AbortController
+  /** The next pass, so stop() can cancel it. */
+  timer: ReturnType<typeof setTimeout> | null
 }
-registerProcessor("cap", Cap);
-`
 
 /** Adds cb to the set and returns the function that removes only that callback. */
 function addListener<T>(set: Set<T>, cb: T): Unsubscribe {
@@ -33,6 +65,46 @@ function addListener<T>(set: Set<T>, cb: T): Unsubscribe {
   }
 }
 
+/** Calls each listener even if an earlier one throws. */
+function notify<A extends unknown[]>(
+  cbs: Set<(...args: A) => void>,
+  ...args: A
+): void {
+  for (const cb of cbs) {
+    try {
+      cb(...args)
+    } catch (err) {
+      console.error(err)
+    }
+  }
+}
+
+function cancelled(): DOMException {
+  return new DOMException('Start was cancelled.', 'AbortError')
+}
+
+function toMs(seconds: number | undefined): number | null {
+  return typeof seconds === 'number' ? seconds * 1000 : null
+}
+
+function inRange(value: number, min: number, max: number): boolean {
+  return value >= min && value <= max
+}
+
+/** Device and group ids are left out. A setting the browser does not report is null, not off. */
+function describeInput(track: MediaStreamTrack): string {
+  const settings: Record<string, unknown> = { ...track.getSettings?.() }
+  delete settings.deviceId
+  delete settings.groupId
+  const known = navigator.mediaDevices?.getSupportedConstraints?.()
+  const supported = {
+    echoCancellation: known?.echoCancellation ?? null,
+    noiseSuppression: known?.noiseSuppression ?? null,
+    autoGainControl: known?.autoGainControl ?? null,
+  }
+  return JSON.stringify({ settings, supported })
+}
+
 export class BasicPitchDetector implements NoteDetector {
   private readonly notesCbs = new Set<(sounding: Set<number>) => void>()
   private readonly eventCbs = new Set<(event: NoteOnEvent) => void>()
@@ -40,169 +112,339 @@ export class BasicPitchDetector implements NoteDetector {
   private readonly levelCbs = new Set<(rms: number, peak: number, time: number) => void>()
   private readonly startedCbs = new Set<(inputLabel: string) => void>()
   private readonly interruptedCbs = new Set<(reason: string) => void>()
-  private ctx: AudioContext | null = null
-  private ownsCtx = false
-  private stream: MediaStream | null = null
-  private bp: BasicPitch | null = null
-  private running = false
+  private readonly model: PitchModel
+  private capture: Capture | null = null
+  /** The model call in progress. It can belong to a run that has already stopped. */
+  private modelCall: Promise<ModelOutput> | null = null
+  private runId = 0
+  private failedPasses = 0
   private chunkCount = 0
-  private maxProb = 0
+  private peakProb = 0
   private inferMs = 0
+  private snapshotAgeMs = 0
+  private skippedSeconds = 0
   private inputLevel = 0
-  private ring = new Float32Array(WINDOW)
+  private inputLabel = ''
+  private inputSettings = ''
+  private baseLatencyMs: number | null = null
+  private outputLatencyMs: number | null = null
   private settings: DetectorSettings = { ...DEFAULT_DETECTOR_SETTINGS }
 
+  constructor(model: PitchModel = new PitchModel()) {
+    this.model = model
+  }
+
   preload(): Promise<void> {
-    return Promise.resolve()
+    return this.model.load()
   }
 
   async start(ctx?: AudioContext): Promise<void> {
+    this.stop()
+    const id = ++this.runId
+    const audio = ctx ?? new AudioContext({ latencyHint: 'interactive' })
+    const capture: Capture = {
+      id,
+      ctx: audio,
+      ownsCtx: ctx === undefined,
+      buffer: null,
+      tracker: new OnsetTracker(),
+      stream: null,
+      source: null,
+      node: null,
+      lastLoud: -Infinity,
+      silent: false,
+      epoch: 0,
+      watermark: 0,
+      listeners: new AbortController(),
+      timer: null,
+    }
+    this.capture = capture
+    this.failedPasses = 0
+    this.skippedSeconds = 0
     try {
-      await this.openStream(ctx)
+      const buffer = new CaptureBuffer(audio.sampleRate)
+      capture.buffer = buffer
+      // Before the first await, so Safari keeps the tap's permission to start audio.
+      const resuming = audio.resume()
+      await resuming
+      this.assertCurrent(id)
+      await this.model.load()
+      this.assertCurrent(id)
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      })
+      if (this.runId !== id) {
+        for (const t of stream.getTracks()) t.stop()
+        throw cancelled()
+      }
+      capture.stream = stream
+      const track = stream.getAudioTracks()[0]
+      if (!track) throw new Error('The microphone gave no audio track.')
+
+      const url = URL.createObjectURL(
+        new Blob([CAPTURE_WORKLET_SRC], { type: 'application/javascript' })
+      )
+      try {
+        await audio.audioWorklet.addModule(url)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+      this.assertCurrent(id)
+
+      const source = audio.createMediaStreamSource(stream)
+      const node = new AudioWorkletNode(audio, 'orpheus-capture')
+      capture.source = source
+      capture.node = node
+      source.connect(node)
+      node.port.onmessage = (e: MessageEvent<CaptureBatch>) => {
+        if (this.runId !== id) return
+        this.chunkCount++
+        const result = buffer.push(e.data)
+        this.inputLevel = result.rms
+        if (result.rms >= this.settings.gate) capture.lastLoud = result.endTime
+        this.send(id, this.levelCbs, result.rms, result.peak, result.endTime)
+        if (this.runId !== id) return
+        if (result.restarted)
+          this.onRestart(capture, e.data.frame / audio.sampleRate)
+      }
+
+      this.inputLabel = track.label || 'Default microphone'
+      this.inputSettings = describeInput(track)
+      this.baseLatencyMs = toMs(audio.baseLatency)
+      this.outputLatencyMs = toMs(audio.outputLatency)
+      this.watchInterruptions(capture, track)
+      // These can happen during start-up, before the listeners are added.
+      if (track.readyState === 'ended') this.interrupt(id, MIC_GONE)
+      else if (audio.state !== 'running') this.interrupt(id, AUDIO_STOPPED)
+      this.assertCurrent(id)
+      this.send(id, this.startedCbs, this.inputLabel)
+      this.assertCurrent(id)
     } catch (err) {
-      // Release a partially opened capture so a denied prompt or failed model
-      // load does not leak an AudioContext or a live mic track.
+      if (this.runId !== id) throw cancelled()
       this.stop()
       throw err
     }
+    void this.pass(id)
   }
 
-  private async openStream(ctx?: AudioContext): Promise<void> {
-    this.ownsCtx = ctx === undefined
-    this.ctx = ctx ?? new AudioContext({ latencyHint: 'interactive' })
-    await this.ctx.resume()
+  private assertCurrent(id: number): void {
+    if (this.runId !== id) throw cancelled()
+  }
 
-    this.bp = new BasicPitch(MODEL_URL)
-    await this.bp.evaluateModel(new Float32Array(WINDOW), () => {}, () => {})
-
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
+  private watchInterruptions(capture: Capture, track: MediaStreamTrack): void {
+    const signal = capture.listeners.signal
+    track.addEventListener(
+      'ended',
+      () => this.interrupt(capture.id, MIC_GONE),
+      { signal }
+    )
+    track.addEventListener(
+      'mute',
+      () => this.interrupt(capture.id, MIC_MUTED),
+      { signal }
+    )
+    capture.ctx.addEventListener(
+      'statechange',
+      () => {
+        if (capture.ctx.state !== 'running')
+          this.interrupt(capture.id, AUDIO_STOPPED)
       },
-    })
-
-    const ratio = this.ctx.sampleRate / SAMPLE_RATE
-    let acc = 0
-    let cnt = 0
-    let phase = 0
-
-    const blob = new Blob([WORKLET_SRC], { type: 'application/javascript' })
-    if (this.ctx) {
-      await this.ctx.audioWorklet.addModule(URL.createObjectURL(blob))
-      const node = new AudioWorkletNode(this.ctx, 'cap')
-      if (this.stream) {
-        const source = this.ctx.createMediaStreamSource(this.stream)
-        source.connect(node)
-      }
-      node.port.onmessage = (e: MessageEvent) => {
-        this.chunkCount++
-        const c = e.data as Float32Array
-        const produced: number[] = []
-        for (let i = 0; i < c.length; i++) {
-          acc += c[i] ?? 0
-          cnt++
-          phase += 1
-          if (phase >= ratio) {
-            phase -= ratio
-            produced.push(acc / cnt)
-            acc = 0
-            cnt = 0
-          }
-        }
-        // shift once per chunk rather than once per output sample
-        const n = produced.length
-        if (n > 0) {
-          this.ring.copyWithin(0, n)
-          this.ring.set(produced, WINDOW - n)
-        }
-      }
-    }
-
-    this.running = true
-    this.loop()
+      { signal }
+    )
   }
 
-  private async loop(): Promise<void> {
-    if (!this.running || !this.bp) return
+  /** Stops the run, then reports why. Only the first cause counts, because stop() ends the run. */
+  private interrupt(id: number, reason: string): void {
+    if (this.runId !== id) return
+    this.stop()
+    notify(this.interruptedCbs, reason)
+  }
 
-    let sum = 0
-    for (let i = WINDOW - 4096; i < WINDOW; i++) {
-      const v = this.ring[i] ?? 0
-      sum += v * v
-    }
-    const level = Math.sqrt(sum / 4096)
-    this.inputLevel = level
-
-    if (level < this.settings.gate) {
-      this.sendNotes(new Set())
-      setTimeout(() => this.loop(), 20)
+  /** A continuous capture starts at `from`. The first one begins the timeline; later ones report the lost audio. */
+  private onRestart(capture: Capture, from: number): void {
+    capture.epoch++
+    if (capture.epoch === 1) {
+      capture.tracker.reset(from)
+      capture.watermark = from
       return
     }
-
-    const t0 = performance.now()
-    const captured: { frames: number[][] | null } = { frames: null }
-    try {
-      await this.bp.evaluateModel(
-        this.ring.slice(),
-        (f: number[][]) => {
-          captured.frames = f
-        },
-        () => {}
-      )
-    } catch (e) {
-      console.error(e)
+    if (from < capture.watermark - TOLERANCE_S) {
+      this.interrupt(capture.id, AUDIO_STOPPED)
+      return
     }
-    const frames = captured.frames
-    const ms = performance.now() - t0
-    this.inferMs = this.inferMs ? this.inferMs * 0.8 + ms * 0.2 : ms
-
-    if (frames && frames.length) {
-      const [back = 0, count = 0] = READBACK[this.settings.speed] ?? []
-      const end = frames.length - back
-      const start = Math.max(0, end - count)
-      const act = new Set<number>()
-      for (let t = start; t < end; t++) {
-        const frameArr = frames[t]
-        if (!frameArr) continue
-        for (let i = 0; i < frameArr.length; i++) {
-          const p = frameArr[i] ?? 0
-          if (p > this.maxProb) this.maxProb = p
-          if (p > this.settings.frameThreshold) {
-            act.add(i + 21)
-          }
-        }
-      }
-      this.sendNotes(act)
-    }
-
-    setTimeout(() => this.loop(), 0)
+    this.publish(capture.id, capture, capture.tracker.skipTo(from))
   }
 
-  /** Each listener runs even if an earlier one throws. */
-  private sendNotes(sounding: Set<number>): void {
-    for (const cb of this.notesCbs) {
+  private publish(
+    id: number,
+    capture: Capture,
+    progress: DetectionProgress
+  ): void {
+    if (this.runId !== id) return
+    capture.watermark = progress.finalizedUntil
+    if (progress.gap) this.skippedSeconds += progress.gap.to - progress.gap.from
+    this.send(id, this.progressCbs, progress)
+  }
+
+  /** Like notify(), but stops as soon as the run ends. */
+  private send<A extends unknown[]>(
+    id: number,
+    cbs: Set<(...args: A) => void>,
+    ...args: A
+  ): void {
+    for (const cb of cbs) {
+      if (this.runId !== id) return
       try {
-        cb(sounding)
+        cb(...args)
       } catch (err) {
         console.error(err)
       }
     }
   }
 
-  stop(): void {
-    this.running = false
-    if (this.stream) {
-      this.stream.getTracks().forEach((t) => t.stop())
+  private schedule(capture: Capture, ms: number): void {
+    if (this.runId !== capture.id) return
+    capture.timer = setTimeout(() => void this.pass(capture.id), ms)
+  }
+
+  private async pass(id: number): Promise<void> {
+    const capture = this.capture
+    if (this.runId !== id || !capture) return
+    if (this.modelCall) {
+      await this.modelCall.catch(() => {})
+      if (this.runId !== id) return
     }
-    if (this.ctx && this.ownsCtx) {
-      this.ctx.close()
+
+    // One snapshot per pass, so its samples and times match.
+    const snap = capture.buffer?.snapshot()
+    if (!snap) {
+      this.schedule(capture, IDLE_MS)
+      return
+    }
+    if (!(capture.lastLoud > capture.watermark + TOLERANCE_S)) {
+      // Every loud batch is final, so the audio up to the snapshot's end is silence.
+      if (!capture.silent) {
+        capture.silent = true
+        this.sendNotes(new Set())
+      }
+      // A new note's onset can be placed slightly before its first loud batch.
+      this.publish(
+        id,
+        capture,
+        capture.tracker.advanceSilence(snap.endTime - OVERLAP_S)
+      )
+      this.schedule(capture, IDLE_MS)
+      return
+    }
+    capture.silent = false
+
+    const epoch = capture.epoch
+    const t0 = performance.now()
+    let output: ModelOutput
+    const call = this.model.run(snap.samples)
+    this.modelCall = call
+    try {
+      output = await call
+    } catch (err) {
+      if (this.runId !== id) return
+      console.error(err)
+      this.failedPasses++
+      if (this.failedPasses >= MAX_FAILED_PASSES) {
+        this.interrupt(id, DETECTION_STOPPED)
+        return
+      }
+      this.schedule(capture, RETRY_MS)
+      return
+    } finally {
+      if (this.modelCall === call) this.modelCall = null
+    }
+    if (this.runId !== id) return
+    // The model call worked, even if its result is stale.
+    this.failedPasses = 0
+    if (capture.epoch !== epoch) {
+      // The audio restarted during inference, so this result is stale.
+      this.schedule(capture, 0)
+      return
+    }
+
+    const ms = performance.now() - t0
+    this.inferMs = this.inferMs ? this.inferMs * 0.8 + ms * 0.2 : ms
+    this.snapshotAgeMs =
+      Math.max(0, capture.ctx.currentTime - snap.endTime) * 1000
+
+    const update = capture.tracker.process(
+      {
+        onsets: output.onsets,
+        startTime: snap.startTime,
+        capturedFrom: snap.capturedFrom,
+      },
+      this.settings.onsetThreshold,
+      EDGE_LAG_FRAMES[this.settings.speed]
+    )
+    // Events come before the progress that finalises them.
+    for (const event of update.events) {
+      if (this.runId !== id) return
+      this.send(id, this.eventCbs, event)
+    }
+    this.publish(id, capture, update.progress)
+
+    let peak = 0
+    for (const v of output.onsets) peak = Math.max(peak, v)
+    this.peakProb = peak
+    if (this.runId !== id) return
+    this.lightKeys(output.frames)
+    this.schedule(capture, 0)
+  }
+
+  private lightKeys(frames: Float32Array): void {
+    const [back = 0, count = 0] = READBACK[this.settings.speed] ?? []
+    const end = MODEL_FRAMES - back
+    const start = Math.max(0, end - count)
+    const lit = new Set<number>()
+    for (let t = start; t < end; t++) {
+      for (let p = 0; p < MODEL_PITCHES; p++) {
+        if (
+          (frames[t * MODEL_PITCHES + p] ?? 0) > this.settings.frameThreshold
+        ) {
+          lit.add(p + MODEL_LOW_MIDI)
+        }
+      }
+    }
+    this.sendNotes(lit)
+  }
+
+  private sendNotes(sounding: Set<number>): void {
+    this.send(this.runId, this.notesCbs, sounding)
+  }
+
+  stop(): void {
+    this.runId++
+    const capture = this.capture
+    this.capture = null
+    if (!capture) return
+    capture.listeners.abort()
+    if (capture.timer !== null) clearTimeout(capture.timer)
+    if (capture.node) {
+      capture.node.port.onmessage = null
+      capture.node.disconnect()
+    }
+    capture.source?.disconnect()
+    for (const t of capture.stream?.getTracks() ?? []) t.stop()
+    if (capture.ownsCtx) {
+      capture.ctx.close().catch((err: unknown) => {
+        console.warn('Could not close the audio context.', err)
+      })
     }
   }
 
   dispose(): void {
     this.stop()
+    this.model.dispose()
   }
 
   onNotes(cb: (sounding: Set<number>) => void): Unsubscribe {
@@ -232,8 +474,18 @@ export class BasicPitchDetector implements NoteDetector {
   // Expected-note hints are not used yet, so this detector ignores them.
   setExpected(): void {}
 
+  /** Checks everything first, so a bad value leaves the old settings in place. */
   setSettings(settings: Partial<DetectorSettings>): void {
-    this.settings = { ...this.settings, ...settings }
+    const next = { ...this.settings, ...settings }
+    if (
+      !inRange(next.frameThreshold, 0.05, 0.95) ||
+      !inRange(next.onsetThreshold, 0.05, 0.95) ||
+      !inRange(next.gate, 0, 0.1) ||
+      !Object.hasOwn(READBACK, next.speed)
+    ) {
+      throw new RangeError('Detector settings are out of range.')
+    }
+    this.settings = next
   }
 
   getSettings(): DetectorSettings {
@@ -241,15 +493,23 @@ export class BasicPitchDetector implements NoteDetector {
   }
 
   getDiagnostics(): Diagnostics {
+    const ctx = this.capture?.ctx
     return {
       ...EMPTY_DIAGNOSTICS,
-      ctxState: this.ctx?.state || 'closed',
-      ctxSampleRate: this.ctx?.sampleRate || 0,
+      ctxState: ctx?.state || 'closed',
+      ctxSampleRate: ctx?.sampleRate || 0,
       chunkCount: this.chunkCount,
       inputLevel: this.inputLevel,
       gate: this.settings.gate,
-      peakProb: this.maxProb,
+      peakProb: this.peakProb,
       inferenceMs: this.inferMs,
+      snapshotAgeMs: this.snapshotAgeMs,
+      skippedSeconds: this.skippedSeconds,
+      tensorCount: tf.memory().numTensors,
+      baseLatencyMs: this.baseLatencyMs,
+      outputLatencyMs: this.outputLatencyMs,
+      inputLabel: this.inputLabel,
+      inputSettings: this.inputSettings,
     }
   }
 }
