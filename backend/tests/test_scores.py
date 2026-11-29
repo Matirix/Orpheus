@@ -289,3 +289,26 @@ def test_upload_prefers_its_own_folder_over_a_transcription(
     assert _save(upload, "Clair") == first
     assert (work_dir / first / payload).read_bytes() != b"old"
     assert _folder_files(conversion) == before
+
+
+@pytest.mark.parametrize(
+    ("path", "detail"),
+    [
+        ("/api/songs?title=Clair", "That is not a song."),
+        ("/api/jobs", None),
+    ],
+)
+def test_deeply_nested_json_is_a_bad_request(work_dir: Path, path: str, detail):
+    status, _, reply = request(
+        main.app,
+        "POST",
+        path,
+        headers=[("Content-Type", "application/json")],
+        body=b"[" * 200000,
+    )
+
+    assert status == 400
+    assert "detail" in json.loads(reply)
+    if detail is not None:
+        assert json.loads(reply)["detail"] == detail
+    assert list(work_dir.iterdir()) == []

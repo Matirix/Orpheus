@@ -121,7 +121,7 @@ async def save_song_endpoint(request: Request, title: str = Query(..., min_lengt
     body = await read_limited(request, MAX_JSON_BYTES)
     try:
         song = json.loads(body.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(status_code=400, detail="That is not a song.")
     if not validate_song(song):
         raise HTTPException(status_code=400, detail="That is not a song.")
