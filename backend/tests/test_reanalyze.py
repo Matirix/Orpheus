@@ -152,6 +152,9 @@ def _save_under_lock(song: Path, corrections: Corrections) -> None:
 
 @pytest.mark.parametrize("failure", ["download", "beats"])
 def test_failed_reanalysis_changes_nothing(song, monkeypatch, failure):
+    leftover = song / ".analysis-00000000" / "keep"
+    leftover.parent.mkdir()
+    leftover.write_bytes(b"not ours")
     def fail_download(url: str, out_dir: Path):
         raise RuntimeError("The download failed.")
 
@@ -173,7 +176,7 @@ def test_failed_reanalysis_changes_nothing(song, monkeypatch, failure):
         "The detected beats do not cover this recording.",
     }
     assert _snapshot(song) == before
-    assert not list(song.glob(".analysis-*"))
+    assert [p.name for p in song.glob(".analysis-*")] == [".analysis-00000000"]
 
 
 @pytest.mark.parametrize(
@@ -234,3 +237,13 @@ def test_failed_start_keeps_the_song_folder(song, monkeypatch):
 
     assert _snapshot(song) == before
     assert jobs.get_job(SONG)["status"] == "error"
+
+
+def test_reanalysis_replaces_a_damaged_analysis(song, monkeypatch):
+    (song / "rhythm.json").write_text("{}", encoding="utf-8")
+    _fake_audio(monkeypatch)
+
+    assert jobs.start_reanalyze(SONG) == SONG
+
+    assert jobs.get_job(SONG)["status"] == "done"
+    assert service.load_analysis(song) == (TRACK, Corrections())
