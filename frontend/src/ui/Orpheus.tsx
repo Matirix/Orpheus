@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AUDIO_RE, transcribeAudio } from '../api/audio'
 import { importYouTube, type ImportedSong } from '../api/youtube'
 import { GameEngine, type EngineStatus } from '../game/engine'
@@ -11,13 +11,16 @@ import { parseMidi } from '../songs/midi'
 import { decodeMusicXML, parseMusicXML } from '../songs/musicxml'
 import type { Song } from '../songs/types'
 import type { Mode } from '../game/modes'
+import { practiceOptions, type OtherNotes } from '../game/practice'
 import { MIN_FALLING_HEIGHT } from '../render/layout'
 import { ResultsPanel } from './panels/ResultsPanel'
 import { MicSetupPanel } from './panels/MicSetupPanel'
 import { RhythmPanel } from './panels/RhythmPanel'
+import { PracticeControls } from './controls/PracticeControls'
 import './Orpheus.css'
 
 const BUILTIN_PREFIX = 'builtin:'
+const REQUESTING_MIC = 'Requesting microphone access...'
 
 /** A song the app has loaded: its library id and its parsed data. */
 interface LoadedSong {
@@ -142,6 +145,12 @@ export function Orpheus() {
   // Which piano sound is in use: the samples, the synth fallback, or none yet.
   const [voiceKind, setVoiceKind] = useState<'none' | 'piano' | 'synth'>('none')
   const [soundLoading, setSoundLoading] = useState(false)
+  // Practise choices reset with every new song.
+  const [practiceKey, setPracticeKey] = useState('all')
+  const [otherNotes, setOtherNotesState] = useState<OtherNotes>('show')
+  const [playNotice, setPlayNotice] = useState('')
+  // A Play request that is still starting. Pressing Stop then cancels it.
+  const playPendingRef = useRef(false)
   // Bumped on every selection. A load or import that finishes after a newer selection is ignored.
   const selectionRef = useRef(0)
   const selectedIdRef = useRef(selectedId)
@@ -166,6 +175,7 @@ export function Orpheus() {
   const noticesRef = useRef<HTMLDivElement | null>(null)
 
   const heading = entries.find((e) => e.id === selectedId)?.name ?? ''
+  const practiceOpts = useMemo(() => (loaded ? practiceOptions(loaded.song) : []), [loaded])
 
   /** Lists the songs on the server. Only the list is fetched: a song is downloaded when it is selected. */
   const refreshList = useCallback(async (): Promise<LibraryEntry[] | null> => {
@@ -204,6 +214,7 @@ export function Orpheus() {
   /** Turns the microphone off. End the run first, so turning it off cannot mark notes missed. */
   const releaseMic = useCallback(() => {
     micRunRef.current++
+    playPendingRef.current = false
     detectorRef.current?.then((d) => d.stop(), noop)
     engine.setInputActive(false)
     engine.setDetected(new Set())
@@ -254,6 +265,33 @@ export function Orpheus() {
     engine.setMode(mode)
   }, [engine, mode])
 
+  const selectPractice = useCallback(
+    (key: string) => {
+      const option = practiceOpts.find((o) => o.key === key)
+      if (!option) return
+      setPracticeKey(key)
+      engine.setPractice(option.selection)
+    },
+    [engine, practiceOpts]
+  )
+
+  const changeOtherNotes = useCallback(
+    (next: OtherNotes) => {
+      setOtherNotesState(next)
+      engine.setOtherNotes(next)
+    },
+    [engine]
+  )
+
+  /** Changing to Wait mode turns accompaniment off, since it needs the steady clock of Timed mode. */
+  const changeMode = useCallback(
+    (next: Mode) => {
+      setMode(next)
+      if (next === 'wait' && otherNotes === 'play') changeOtherNotes('show')
+    },
+    [changeOtherNotes, otherNotes]
+  )
+
   /** Hands a loaded song to the engine: once per selection, never from an effect. */
   const applySong = useCallback(
     (id: string, song: Song) => {
@@ -280,6 +318,9 @@ export function Orpheus() {
       setLoaded(null)
       setSongError('')
       setSongLoading(true)
+      setPracticeKey('all')
+      setOtherNotesState('show')
+      setPlayNotice('')
       library.load(id).then(
         (song) => {
           if (seq === selectionRef.current) applySong(id, song)
@@ -506,7 +547,7 @@ export function Orpheus() {
           'Audio failed: ' + (err instanceof Error ? err.message : String(err)),
       }))
     }
-  }, [clock, engine, releaseMic, status.demoPlaying])
+  }, [clock, engine, loadSound, releaseMic, status.demoPlaying])
 
   const handlePlay = useCallback(async () => {
     if (status.playRunning) {
@@ -514,26 +555,55 @@ export function Orpheus() {
       releaseMic()
       return
     }
+    // Stop while the microphone or the accompaniment is still starting: nothing starts.
+    if (playPendingRef.current) {
+      playPendingRef.current = false
+      micRunRef.current++
+      releaseMic()
+      setBusy('')
+      return
+    }
     // A song with no notes never opens the microphone; the engine says why.
     if (!loaded?.song.parts.some((p) => p.notes.length > 0)) {
       engine.startPlay()
       return
     }
+    // Other notes sound only in Timed mode, and only when they were chosen.
+    const accompany = otherNotes === 'play' && mode === 'timed'
+    setPlayNotice('')
     // Starting Play also cancels any Listen that is still loading.
     const run = ++micRunRef.current
-    setBusy('Requesting microphone access...')
+    playPendingRef.current = true
+    setBusy(REQUESTING_MIC)
     try {
-      // Resume before any await, so the tap still counts in Safari.
-      const resumed = clock.resume()
-      resumed.catch(noop)
+      // Resume before any await, so the tap still counts in Safari. clock.start() does the same.
+      const audio = accompany ? clock.start() : clock.resume()
+      audio.catch(noop)
+      // A failed sound is not a failed Play: the notes that are not played simply stay silent.
+      const sound = accompany
+        ? audio
+            .then(() => loadSound())
+            .then(
+              () => true,
+              (err: unknown) => {
+                console.warn('Other notes will not sound', err)
+                return false
+              }
+            )
+        : Promise.resolve(true)
       const detector = await getDetector()
       if (run !== micRunRef.current) throw cancelledStart()
       // start() is what prompts for the microphone. It resumes its context first.
       const started = detector.start(clock.context())
-      await Promise.all([started, resumed])
+      await Promise.all([started, audio])
+      const soundReady = await sound
       if (run !== micRunRef.current) throw cancelledStart()
+      playPendingRef.current = false
       engine.setInputActive(true)
       engine.startPlay()
+      if (accompany && !soundReady) {
+        setPlayNotice('Playing without the other notes because their sound could not be loaded.')
+      }
     } catch (err) {
       if (!isCancelled(err)) {
         // A failed start after the microphone opened must not leave it on.
@@ -548,9 +618,10 @@ export function Orpheus() {
         setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
       }
     } finally {
+      if (run === micRunRef.current) playPendingRef.current = false
       setBusy('')
     }
-  }, [clock, engine, getDetector, loaded, releaseMic, status.playRunning])
+  }, [clock, engine, getDetector, loaded, loadSound, mode, otherNotes, releaseMic, status.playRunning])
 
   /** Adds a saved entry to the menu, refreshes the list, and selects it. */
   const showSaved = useCallback(
@@ -698,7 +769,7 @@ export function Orpheus() {
         </label>
         <label className="field">
           Mode
-          <select value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
+          <select value={mode} onChange={(e) => changeMode(e.target.value as Mode)}>
             <option value="timed">Timed</option>
             <option value="wait">Wait for you</option>
           </select>
@@ -741,9 +812,9 @@ export function Orpheus() {
             type="button"
             className="btn btn--primary"
             onClick={() => void handlePlay()}
-            disabled={busy !== '' || loaded === null}
+            disabled={(busy !== '' && busy !== REQUESTING_MIC) || loaded === null}
           >
-            {status.playRunning ? 'Stop' : 'Play'}
+            {status.playRunning || busy === REQUESTING_MIC ? 'Stop' : 'Play'}
           </button>
           <button
             type="button"
@@ -754,6 +825,15 @@ export function Orpheus() {
             {status.demoPlaying ? 'Stop' : 'Listen'}
           </button>
         </div>
+        <PracticeControls
+          options={practiceOpts}
+          selectedKey={practiceKey}
+          otherNotes={otherNotes}
+          mode={mode}
+          disabled={status.playRunning || status.demoPlaying}
+          onSelect={selectPractice}
+          onOtherNotes={changeOtherNotes}
+        />
         <div className="sound">
           {voiceKind === 'piano' && <span>Piano sound</span>}
           {voiceKind === 'synth' && (
@@ -801,6 +881,7 @@ export function Orpheus() {
             </button>
           </p>
         )}
+        {playNotice && <p className="score">{playNotice}</p>}
         <div className="busy">{busy || converting || (songLoading ? 'Loading song...' : '') || ' '}</div>
         <div className="telemetry">
           {micLive && (

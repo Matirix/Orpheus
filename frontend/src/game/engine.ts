@@ -17,8 +17,12 @@ import {
   type VerdictEntry,
 } from './judge'
 import type { Mode } from './modes'
+import { isSelected, type OtherNotes, type PracticeSelection } from './practice'
+import { NoteScheduler } from './scheduler'
 import { TimedJudge } from './timed-judge'
 import { GROUP_EPSILON_BEATS, WaitJudge } from './wait-judge'
+
+export type { OtherNotes, PracticeSelection } from './practice'
 
 export interface GameNote {
   id: string
@@ -81,10 +85,14 @@ const WAIT_EARLY_S = 0.15
 const DISPLAY_SMOOTHING_S = 0.08
 const MAX_DISPLAY_STEP_S = 0.1
 
-export function buildGameNotes(song: Song): GameNote[] {
+export function buildGameNotes(
+  song: Song,
+  selection: PracticeSelection = { kind: 'all' }
+): GameNote[] {
   const notes: GameNote[] = []
   song.parts.forEach((part, partIndex) => {
     for (const n of part.notes) {
+      const hand = n.hand
       notes.push({
         id: n.id,
         m: n.midi,
@@ -92,8 +100,8 @@ export function buildGameNotes(song: Song): GameNote[] {
         d: n.beats,
         state: 0,
         provisional: false,
-        scored: true,
-        hand: n.hand,
+        scored: isSelected({ hand, partIndex }, selection),
+        hand,
         partIndex,
         symbolIds: n.symbolIds,
       })
@@ -124,6 +132,17 @@ export class GameEngine {
   private readonly provisionalUntil = new Map<string, number>()
 
   private notes: GameNote[] = []
+  /** The notes drawn: all of them, or only the scored ones when other notes are hidden. */
+  private shown: GameNote[] = []
+  /** Notes that are not scored: the accompaniment, when it plays. */
+  private others: GameNote[] = []
+  private songEnd = 0
+  private practice: PracticeSelection = { kind: 'all' }
+  private otherNotes: OtherNotes = 'show'
+  private readonly accompaniment = new NoteScheduler((midi, time, duration) =>
+    this.playOther(midi, time, duration)
+  )
+  private accompanying = false
   private song: Song | null = null
   private bpm = 120
   private barBeats = 4
@@ -200,13 +219,37 @@ export class GameEngine {
     this.song = song
     this.bpm = song.bpm
     this.barBeats = meterBeats(song.meters[0] ?? { numerator: 4, denominator: 4 })
+    this.practice = { kind: 'all' }
+    this.otherNotes = 'show'
     this.notes = buildGameNotes(song)
+    this.refreshShown()
     this.lastLog = null
     this.resetNotes()
   }
 
   setMode(mode: Mode): void {
     this.mode = mode
+    // Accompaniment needs the steady clock of Timed mode.
+    if (mode === 'wait') this.stopAccompaniment()
+  }
+
+  /** Which notes are scored. Ends a Play run and Listen; the same selection does nothing. */
+  setPractice(selection: PracticeSelection): void {
+    if (samePractice(selection, this.practice)) return
+    this.stopPlay()
+    this.stopDemo()
+    this.practice = selection
+    for (const n of this.notes) n.scored = isSelected(n, selection)
+    this.refreshShown()
+  }
+
+  /** How unscored notes are shown, and whether they sound. Can change during a run. */
+  setOtherNotes(mode: OtherNotes): void {
+    if (mode === this.otherNotes) return
+    this.otherNotes = mode
+    this.refreshShown()
+    if (mode === 'play') this.startAccompaniment()
+    else this.stopAccompaniment()
   }
 
   /** Live tempo control. Stops Listen; during Play it changes the speed of pending notes. */
@@ -336,8 +379,14 @@ export class GameEngine {
     this.stopDemo()
     this.endRun(false)
 
-    const notes = buildGameNotes(song)
-    this.notes = notes
+    this.notes = buildGameNotes(song, this.practice)
+    this.refreshShown()
+    // Only scored notes are judged, counted and expected. The others never change the result.
+    const notes = this.notes.filter((n) => n.scored)
+    if (notes.length === 0) {
+      this.setScore('No notes to play.')
+      return
+    }
     const now = this.clock.now()
     this.songClock.reset(now, -COUNTDOWN_BEATS, this.bpm / 60)
     const judged: JudgedNote[] = notes.map((n) => ({
@@ -365,6 +414,7 @@ export class GameEngine {
     this.lastProgress = null
     this.lastScoreText = ''
     this.setScore('Get ready...')
+    if (this.otherNotes === 'play') this.startAccompaniment()
     this.publishExpected()
   }
 
@@ -388,7 +438,8 @@ export class GameEngine {
       return 'the selected song has no notes'
     this.endRun(false)
     this.stopDemo()
-    this.notes = buildGameNotes(this.song)
+    this.notes = buildGameNotes(this.song, this.practice)
+    this.refreshShown()
     this.demoNotes = [...this.notes]
     this.demoNextIndex = 0
     this.demoBps = this.bpm / 60
@@ -447,9 +498,9 @@ export class GameEngine {
       : new Set([...this.detected, ...this.keyboard.manual])
     if (this.lap) this.tickRun(dt)
 
-    this.staff.draw(this.notes, this.t, this.barBeats)
+    this.staff.draw(this.shown, this.t, this.barBeats)
     this.falling.draw(
-      this.notes,
+      this.shown,
       this.t,
       this.keyboard.geom,
       this.lap !== null || this.demoPlaying
@@ -499,6 +550,7 @@ export class GameEngine {
     const now = this.clock.now()
     if (lap.mode === 'wait') this.stepWaitDisplay(lap, dt)
     else this.t = this.songClock.beatAt(now)
+    if (this.accompanying) this.accompaniment.tick(now, this.songClock, this.songEnd)
     // With the microphone off, the clock is the only source of finalized time.
     if (!this.inputActive) this.record(lap.judge.advance(now))
     for (const [id, until] of this.provisionalUntil) {
@@ -587,6 +639,7 @@ export class GameEngine {
   }
 
   private endRun(completed: boolean): void {
+    this.stopAccompaniment()
     const lap = this.lap
     if (!lap) return
     this.lastLog = this.buildLog(lap, completed)
@@ -613,6 +666,38 @@ export class GameEngine {
       laps: lap.index + 1,
       timingReliable: lap.timingReliable,
       completed,
+    }
+  }
+
+  /** Recomputes what is drawn and what sounds as accompaniment, after the notes or the settings change. */
+  private refreshShown(): void {
+    this.shown = this.otherNotes === 'hide' ? this.notes.filter((n) => n.scored) : this.notes
+    this.others = this.notes.filter((n) => !n.scored)
+    this.songEnd = this.notes.reduce((a, n) => Math.max(a, n.s + n.d), 0)
+  }
+
+  /** Plays the unscored notes from the current beat. Timed mode only, and only when the sound is ready. */
+  private startAccompaniment(): void {
+    if (!this.lap || this.lap.mode !== 'timed' || !this.clock.isReady()) return
+    this.accompaniment.reset(this.others, this.songClock.beatAt(this.clock.now()))
+    this.accompanying = true
+  }
+
+  private stopAccompaniment(): void {
+    if (!this.accompanying) return
+    this.accompanying = false
+    try {
+      this.clock.releaseAll()
+    } catch {
+      // the voice may already be torn down
+    }
+  }
+
+  private playOther(midi: number, time: number, duration: number): void {
+    try {
+      this.clock.triggerAttackRelease(midiToFrequency(midi), duration, time, 0.75)
+    } catch {
+      // one failed note must not stop the others
     }
   }
 
@@ -668,6 +753,12 @@ function waitTarget(lap: Lap): number | null {
 
 function cmpId(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
+}
+
+function samePractice(a: PracticeSelection, b: PracticeSelection): boolean {
+  if (a.kind === 'all') return b.kind === 'all'
+  if (a.kind === 'hand') return b.kind === 'hand' && b.hand === a.hand
+  return b.kind === 'part' && b.index === a.index
 }
 
 function sameList(a: readonly number[], b: readonly number[]): boolean {

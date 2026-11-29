@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { render, screen, fireEvent, within, cleanup, waitFor } from '@testing-library/react'
+import { Orpheus } from '../../src/ui/Orpheus'
+import { GameEngine } from '../../src/game/engine'
+import { createSong } from '../../src/songs/model'
+import { loadVoice } from '../../src/playback/sampler'
+import { json, songServer, stubFetch } from '../helpers/songServer'
+import type { PracticeOption } from '../../src/game/practice'
+import type { Mode } from '../../src/game/modes'
+import {
+  PracticeControls,
+  type PracticeControlsProps,
+} from '../../src/ui/controls/PracticeControls'
+
+// The page tests need the microphone, the sound and the audio clock to be stand-ins.
+const { setContext } = vi.hoisted(() => ({ setContext: vi.fn() }))
+vi.mock('tone', () => ({ setContext }))
+vi.mock('../../src/playback/sampler', () => ({ loadVoice: vi.fn() }))
+vi.mock('../../src/audio/basic-pitch-detector', () => ({
+  BasicPitchDetector: class {
+    preload = async () => {}
+    start = async () => {}
+    stop = () => {}
+    dispose = () => {}
+    onNotes = () => () => {}
+    onEvent = () => () => {}
+    onProgress = () => () => {}
+    onLevel = () => () => {}
+    onStarted = () => () => {}
+    onInterrupted = () => () => {}
+    setExpected = () => {}
+    getDiagnostics = () => ({})
+  },
+}))
+
+const ALL: PracticeOption = { key: 'all', label: 'All notes', selection: { kind: 'all' } }
+const LEFT: PracticeOption = {
+  key: 'hand:left',
+  label: 'Left hand',
+  selection: { kind: 'hand', hand: 'left' },
+}
+const RIGHT: PracticeOption = {
+  key: 'hand:right',
+  label: 'Right hand',
+  selection: { kind: 'hand', hand: 'right' },
+}
+
+function props(overrides: Partial<PracticeControlsProps> = {}): PracticeControlsProps {
+  return {
+    options: [ALL, LEFT, RIGHT],
+    selectedKey: 'all',
+    otherNotes: 'show',
+    mode: 'timed' as Mode,
+    disabled: false,
+    onSelect: vi.fn(),
+    onOtherNotes: vi.fn(),
+    ...overrides,
+  }
+}
+
+function optionTexts(select: HTMLElement): string[] {
+  return within(select).getAllByRole('option').map((o) => o.textContent ?? '')
+}
+
+describe('practice controls', () => {
+  it('shows only valid practice choices', () => {
+    // 1. A single option hides the Practise menu.
+    const { unmount } = render(
+      <PracticeControls {...props({ options: [ALL] })} />,
+    )
+    expect(screen.queryByLabelText(/Practise/i)).toBeNull()
+    unmount()
+
+    // 2. Whole-song practice lists the three choices and no Other notes menu.
+    const whole = render(<PracticeControls {...props()} />)
+    const practise = screen.getByLabelText(/Practise/i)
+    expect(optionTexts(practise)).toEqual(['All notes', 'Left hand', 'Right hand'])
+    expect(screen.queryByLabelText(/Other notes/i)).toBeNull()
+    whole.unmount()
+
+    // 3. Hand practice shows Other notes with its three choices in order.
+    const hand = render(<PracticeControls {...props({ selectedKey: 'hand:left' })} />)
+    const otherNotes = screen.getByLabelText(/Other notes/i)
+    expect(optionTexts(otherNotes)).toEqual([
+      'Show silently',
+      'Hide',
+      'Play along',
+    ])
+    hand.unmount()
+
+    // 4. Play along in Timed mode is enabled and shows the headphones note.
+    const timed = render(
+      <PracticeControls {...props({ selectedKey: 'hand:left', otherNotes: 'play', mode: 'timed' })} />,
+    )
+    expect(
+      screen.getByText('Use headphones so the microphone does not hear these notes.'),
+    ).toBeInTheDocument()
+    const playTimed = within(screen.getByLabelText(/Other notes/i)).getByRole('option', {
+      name: /Play along/,
+    }) as HTMLOptionElement
+    expect(playTimed.disabled).toBe(false)
+    timed.unmount()
+
+    // 5. Play along in Wait mode is disabled and says why.
+    render(
+      <PracticeControls {...props({ selectedKey: 'hand:left', otherNotes: 'play', mode: 'wait' })} />,
+    )
+    const playWait = within(screen.getByLabelText(/Other notes/i)).getByRole('option', {
+      name: /Play along/,
+    }) as HTMLOptionElement
+    expect(playWait.disabled).toBe(true)
+    expect(screen.getByText(/Only available in Timed mode\./)).toBeInTheDocument()
+
+    // 6. Changing the menus reports the chosen value once.
+    cleanup()
+    const onSelect = vi.fn()
+    const onOtherNotes = vi.fn()
+    render(
+      <PracticeControls {...props({ selectedKey: 'hand:left', onSelect, onOtherNotes })} />,
+    )
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:right' } })
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onSelect).toHaveBeenCalledWith('hand:right')
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'hide' } })
+    expect(onOtherNotes).toHaveBeenCalledTimes(1)
+    expect(onOtherNotes).toHaveBeenCalledWith('hide')
+
+    // 7. A run in progress disables the Practise menu.
+    cleanup()
+    render(<PracticeControls {...props({ disabled: true })} />)
+    expect(screen.getByLabelText(/Practise/i)).toBeDisabled()
+  })
+})
+
+// A two-hand song, saved in the library: the built-in songs have no hands, so no Practise menu.
+const DUET = createSong({
+  source: 'musicxml',
+  bpm: 120,
+  bpmTrusted: true,
+  parts: [
+    { name: 'Right', notes: [{ midi: 64, startBeat: 1, beats: 1, hand: 'right' }] },
+    { name: 'Left', notes: [{ midi: 60, startBeat: 0, beats: 1, hand: 'left' }] },
+  ],
+})
+
+function serveDuet(): void {
+  stubFetch((input) => {
+    const path = String(input).replace(/^https?:\/\/[^/]+/, '').split('?')[0]
+    if (path === '/api/songs') {
+      return json([{ id: 'duet', title: 'Duet', created: null, kind: 'song', draft: false }])
+    }
+    if (path === '/api/songs/duet') return json(DUET)
+    return null
+  }, songServer().handle)
+}
+
+async function openDuet(): Promise<void> {
+  const select = screen.getByLabelText(/Song/i) as HTMLSelectElement
+  await waitFor(() => expect(Array.from(select.options).some((o) => o.value === 'duet')).toBe(true))
+  fireEvent.change(select, { target: { value: 'duet' } })
+  await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Duet'))
+}
+
+describe('practice on the page', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    HTMLCanvasElement.prototype.getContext = vi.fn(
+      () => null
+    ) as unknown as HTMLCanvasElement['getContext']
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        currentTime = 0
+        destination = {}
+        resume = vi.fn(async () => {})
+      }
+    )
+    vi.mocked(loadVoice).mockReset()
+    setContext.mockClear()
+    serveDuet()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('continues without accompaniment', async () => {
+    vi.mocked(loadVoice).mockRejectedValue(new Error('no samples'))
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'play' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Playing without the other notes because their sound could not be loaded.')
+      ).toBeTruthy()
+    )
+    // Play still runs: the microphone part of the run is on
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+  })
+
+  it('cancels play while sound loads', async () => {
+    vi.mocked(loadVoice).mockReturnValue(new Promise(() => {}))
+    const startPlay = vi.spyOn(GameEngine.prototype, 'startPlay')
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'play' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(loadVoice).toHaveBeenCalledTimes(1))
+    // Stop while the sound loads starts nothing
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(startPlay).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled()
+    startPlay.mockRestore()
+  })
+
+  it('resets choices for a new song', async () => {
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    expect(screen.getByLabelText(/Practise/i)).toHaveValue('hand:left')
+
+    fireEvent.change(screen.getByLabelText(/Song/i), { target: { value: 'builtin:Ode to Joy' } })
+    await openDuet()
+    expect(screen.getByLabelText(/Practise/i)).toHaveValue('all')
+  })
+
+  it('turns Play along off when Wait mode is chosen', async () => {
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'play' } })
+    fireEvent.change(screen.getByLabelText(/Mode/i), { target: { value: 'wait' } })
+    expect(screen.getByLabelText(/Other notes/i)).toHaveValue('show')
+  })
+})
