@@ -34,6 +34,8 @@ MEDIA_TYPES = {
 
 # Two saves under one title must resolve to the same folder, one after another.
 library_lock = threading.Lock()
+# A conversion in these states owns its folder, so an upload never takes it.
+UNUSABLE_STATUSES = ("queued", "running", "error")
 
 # An XML declaration and processing instructions, then one DOCTYPE without an
 # internal subset, then the root element, which must be score-partwise. Each
@@ -89,32 +91,30 @@ def find_song(song_id: str) -> tuple[Path, str] | None:
 
 
 def _folder_for_title(title: str) -> Path | None:
-    """The folder named `title`, if any. An upload's own folder wins over a transcription's."""
+    """An upload's own folder named `title`, if any.
+
+    A transcription (one with a MIDI) is never returned, and neither is a
+    conversion that is still queued or running, or that failed.
+    """
     if not WORK_DIR.is_dir():
         return None
-    transcription = None
     for path in sorted(WORK_DIR.iterdir()):
-        if not path.is_dir():
+        if not path.is_dir() or (path / "out.mid").is_file():
             continue
         meta = read_json(path / SIDECAR) or {}
-        # A conversion owns its folder while it is queued or running, and after it failed.
-        if meta.get("status") in ("queued", "running", "error"):
+        if meta.get("status") in UNUSABLE_STATUSES:
             continue
-        if _title_of(path, meta) != title:
-            continue
-        if not (path / "out.mid").is_file():
+        if _title_of(path, meta) == title:
             return path
-        transcription = transcription or path
-    return transcription
+    return None
 
 
 def save_song(title: str, song: dict[str, Any]) -> str:
     """Store a parsed song under `title` and return the folder it lives in.
 
-    The library is keyed by name, so the same title resolves to one folder
-    rather than piling up copies. A transcription owns its folder: its MIDI is
-    the better artifact, so an upload stored under the same name leaves it
-    alone instead of replacing it.
+    The library is keyed by name, so the same title resolves to one upload
+    folder rather than piling up copies. A transcription is never written to:
+    an upload with its name gets a folder of its own.
     """
     return _save(title, "song.json", json_bytes(song), "score.musicxml", {})
 
@@ -133,8 +133,6 @@ def _save(title: str, name: str, content: bytes, other: str, extra: dict[str, An
     title = title.strip() or "Untitled song"
     with library_lock:
         path, created = _owned_folder(title)
-        if (path / "out.mid").is_file():
-            return path.name
         try:
             write_bytes(path / name, content)
         except OSError:
@@ -149,7 +147,7 @@ def _save(title: str, name: str, content: bytes, other: str, extra: dict[str, An
 
 
 def _owned_folder(title: str) -> tuple[Path, bool]:
-    """The folder named `title`, made if needed, and whether this call made it.
+    """An upload folder named `title`, made if needed, and whether this call made it.
 
     Caller holds library_lock.
     """

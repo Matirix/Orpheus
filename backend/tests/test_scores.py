@@ -113,8 +113,12 @@ def test_uploads_never_change_transcriptions(work_dir: Path, generated_score: bo
         )
 
     assert status == 200
-    assert json.loads(body)["id"] == "abc123def456"
+    saved = json.loads(body)["id"]
+    assert saved != "abc123def456"
     assert _folder_files(folder) == before
+    payload = "score.musicxml" if upload == "score" else "song.json"
+    assert (work_dir / saved / payload).is_file()
+    assert (work_dir / saved / store.SIDECAR).is_file()
 
 
 def _save(kind: str, title: str) -> str:
@@ -231,7 +235,7 @@ def test_generated_score_is_a_protected_draft(work_dir: Path):
         body = SCORE if "scores" in path else b'{"bpm": 90, "bar": 4, "parts": []}'
         status, _, reply = request(main.app, "POST", path, body=body)
         assert status == 200
-        assert json.loads(reply)["id"] == "gen000000001"
+        assert json.loads(reply)["id"] != "gen000000001"
     assert _folder_files(folder) == before
 
 
