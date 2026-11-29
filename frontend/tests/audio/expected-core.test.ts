@@ -176,12 +176,13 @@ describe('expected-note core', () => {
           expect(hits, `${midi} with C4 expected at ${rate}`).toEqual([])
         }
       }
-      // Neighbours and octaves of the low and high expected pitches.
-      for (const [expected, played] of [
+      // Only check 2 rejects these pairs.
+      const pairs: [number, number][] = [
         [48, 47],
         [48, 49],
         [60, 77],
-      ]) {
+      ]
+      for (const [expected, played] of pairs) {
         const hits = playAndListen(
           rate,
           [expected],
