@@ -14,6 +14,7 @@ interface FakeDetector {
   preloads: number
   startError: Error | null
   startGate: Promise<void> | null
+  startScript: 'interrupt-then-abort' | 'abort-then-interrupt' | null
   startedWith: unknown
   expectedCalls: readonly number[][]
   diag: Partial<Diagnostics>
