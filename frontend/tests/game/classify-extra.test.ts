@@ -20,6 +20,11 @@ describe('classifyExtra', () => {
     expect(classifyExtra(mic(60 + 19, 1, 0.9), played)).toBe('unsure')
     expect(classifyExtra(mic(60 + 24, 1, 0.9), played)).toBe('unsure')
     expect(classifyExtra(mic(60 - 24, 1, 0.9), played)).toBe('unsure')
+    // exactly 0.15 s is still a harmonic (anchored at 0, where the float gap is exact), and so is -19 semitones
+    const anchored = [{ midi: 60, time: 0 }]
+    expect(classifyExtra(mic(72, 0.15, 0.9), anchored)).toBe('unsure')
+    expect(classifyExtra(mic(72, 0.16, 0.9), anchored)).toBe('extra')
+    expect(classifyExtra(mic(41, 1, 0.9), played)).toBe('unsure')
     // other intervals are extra
     expect(classifyExtra(mic(67, 1.05, 0.9), played)).toBe('extra')
     // a harmonic played after the 0.15 s window is extra

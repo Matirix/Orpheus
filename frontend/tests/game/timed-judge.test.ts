@@ -100,3 +100,25 @@ describe('TimedJudge', () => {
     expect(new TimedJudge([], 0).done).toBe(true)
   })
 })
+
+describe('TimedJudge window edges', () => {
+  it('judges exactly at the window and verdict edges at every tempo', () => {
+    const table: [number, string][] = [
+      [-0.301, 'extra'],
+      [-0.3, 'early'],
+      [-0.1, 'hit'],
+      [-0.1000000001, 'hit'], // one ten-millionth past the edge: inside the float tolerance
+      [0.1, 'hit'],
+      [0.3, 'late'],
+      [0.301, 'extra'],
+    ]
+    for (const bpm of [40, 120, 200]) {
+      const expected = 10 + (4 * 60) / bpm
+      for (const [offset, verdict] of table) {
+        const judge = new TimedJudge([{ id: 'a', midi: 60, startBeat: 4, expectedTime: expected }], 0)
+        const got = judge.onEvent(event(60, expected + offset), 4)[0]?.verdict
+        expect(got, `bpm ${bpm}, offset ${offset}`).toBe(verdict)
+      }
+    }
+  })
+})

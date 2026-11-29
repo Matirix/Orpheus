@@ -143,3 +143,31 @@ describe('WaitJudge', () => {
     expect(last.map((e) => e.verdict)).toEqual(['unsure'])
   })
 })
+
+describe('WaitJudge grouping and guards', () => {
+  it('guards a double detection that arrives out of order', () => {
+    const judge = new WaitJudge([note('a', 60, 0), note('b', 60, 1)], 0)
+    judge.onEvent(strike(60, 1.0), 0)
+    // 60 ms earlier than the accepted strike: still a double detection
+    expect(judge.onEvent(strike(60, 0.94), 1)).toEqual([])
+    expect(judge.targetBeat).toBe(1)
+  })
+
+  it('uses the newest strike of an accepted pitch', () => {
+    const judge = new WaitJudge([note('a', 60, 0), note('b', 64, 0)], 0)
+    judge.onEvent(strike(60, 0), 0)
+    judge.onEvent(strike(60, 2), 0)
+    // 60 was last played at 2 s, so it is within 3 s of 64 at 4 s
+    expect(judge.onEvent(strike(64, 4), 0)).toHaveLength(2)
+  })
+
+  it('groups notes within the beat tolerance', () => {
+    const near = new WaitJudge([note('a', 60, 0), note('b', 64, 0.0005)], 0)
+    expect(near.onEvent(strike(60), 0)).toEqual([])
+    expect(near.targetBeat).toBe(0)
+
+    const apart = new WaitJudge([note('a', 60, 0), note('b', 64, 0.002)], 0)
+    expect(apart.onEvent(strike(60), 0)).toHaveLength(1)
+    expect(apart.targetBeat).toBe(0.002)
+  })
+})
