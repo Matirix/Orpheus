@@ -28,8 +28,22 @@ type Listener = () => void
 class FakeTarget {
   private readonly listeners = new Map<string, Listener[]>()
 
-  addEventListener(type: string, fn: Listener): void {
+  addEventListener(
+    type: string,
+    fn: Listener,
+    options?: { signal?: AbortSignal }
+  ): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn])
+    options?.signal?.addEventListener('abort', () => {
+      this.listeners.set(
+        type,
+        (this.listeners.get(type) ?? []).filter((l) => l !== fn)
+      )
+    })
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.length ?? 0
   }
 
   emit(type: string): void {
@@ -486,6 +500,23 @@ describe('detector lifecycle', () => {
     await flush()
     await vi.advanceTimersByTimeAsync(10)
     expect(model.run).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves no listeners or timers after stop', async () => {
+    const detector = makeDetector()
+    for (let i = 0; i < 5; i++) {
+      await startDetector(detector, context)
+      detector.stop()
+    }
+    expect(context.listenerCount('statechange')).toBe(0)
+    expect(track.listenerCount('ended')).toBe(0)
+    expect(track.listenerCount('mute')).toBe(0)
+
+    // No audio yet, so the only timer is the idle retry.
+    await detector.start(context as unknown as AudioContext)
+    expect(vi.getTimerCount()).toBe(1)
+    detector.stop()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('stops the earlier run when start is called again', async () => {

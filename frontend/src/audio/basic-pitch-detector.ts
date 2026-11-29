@@ -51,6 +51,10 @@ interface Capture {
   epoch: number
   /** Progress has been reported up to this time. */
   watermark: number
+  /** Removes this run's listeners on the track and the context. */
+  readonly listeners: AbortController
+  /** The next pass, so stop() can cancel it. */
+  timer: ReturnType<typeof setTimeout> | null
 }
 
 /** Adds cb to the set and returns the function that removes only that callback. */
@@ -155,6 +159,8 @@ export class BasicPitchDetector implements NoteDetector {
       silent: false,
       epoch: 0,
       watermark: 0,
+      listeners: new AbortController(),
+      timer: null,
     }
     this.capture = capture
     this.failedPasses = 0
@@ -227,12 +233,25 @@ export class BasicPitchDetector implements NoteDetector {
   }
 
   private watchInterruptions(capture: Capture, track: MediaStreamTrack): void {
-    track.addEventListener('ended', () => this.interrupt(capture.id, MIC_GONE))
-    track.addEventListener('mute', () => this.interrupt(capture.id, MIC_MUTED))
-    capture.ctx.addEventListener('statechange', () => {
-      if (capture.ctx.state !== 'running')
-        this.interrupt(capture.id, AUDIO_STOPPED)
-    })
+    const signal = capture.listeners.signal
+    track.addEventListener(
+      'ended',
+      () => this.interrupt(capture.id, MIC_GONE),
+      { signal }
+    )
+    track.addEventListener(
+      'mute',
+      () => this.interrupt(capture.id, MIC_MUTED),
+      { signal }
+    )
+    capture.ctx.addEventListener(
+      'statechange',
+      () => {
+        if (capture.ctx.state !== 'running')
+          this.interrupt(capture.id, AUDIO_STOPPED)
+      },
+      { signal }
+    )
   }
 
   /** Stops the run, then reports why. Only the first cause counts, because stop() ends the run. */
@@ -268,6 +287,11 @@ export class BasicPitchDetector implements NoteDetector {
     notify(this.progressCbs, progress)
   }
 
+  private schedule(capture: Capture, ms: number): void {
+    if (this.runId !== capture.id) return
+    capture.timer = setTimeout(() => void this.pass(capture.id), ms)
+  }
+
   private async pass(id: number): Promise<void> {
     const capture = this.capture
     if (this.runId !== id || !capture) return
@@ -279,7 +303,7 @@ export class BasicPitchDetector implements NoteDetector {
     // One snapshot per pass, so its samples and times match.
     const snap = capture.buffer.snapshot()
     if (!snap) {
-      setTimeout(() => void this.pass(id), IDLE_MS)
+      this.schedule(capture, IDLE_MS)
       return
     }
     if (!(capture.lastLoud > capture.watermark + TOLERANCE_S)) {
@@ -294,7 +318,7 @@ export class BasicPitchDetector implements NoteDetector {
         capture,
         capture.tracker.advanceSilence(snap.endTime - OVERLAP_S)
       )
-      setTimeout(() => void this.pass(id), IDLE_MS)
+      this.schedule(capture, IDLE_MS)
       return
     }
     capture.silent = false
@@ -314,7 +338,7 @@ export class BasicPitchDetector implements NoteDetector {
         this.interrupt(id, DETECTION_STOPPED)
         return
       }
-      setTimeout(() => void this.pass(id), RETRY_MS)
+      this.schedule(capture, RETRY_MS)
       return
     } finally {
       if (this.modelCall === call) this.modelCall = null
@@ -322,7 +346,7 @@ export class BasicPitchDetector implements NoteDetector {
     if (this.runId !== id) return
     if (capture.epoch !== epoch) {
       // The audio restarted during inference, so this result is stale.
-      setTimeout(() => void this.pass(id), 0)
+      this.schedule(capture, 0)
       return
     }
 
@@ -353,7 +377,7 @@ export class BasicPitchDetector implements NoteDetector {
     this.peakProb = peak
     if (this.runId !== id) return
     this.lightKeys(output.frames)
-    setTimeout(() => void this.pass(id), 0)
+    this.schedule(capture, 0)
   }
 
   private lightKeys(frames: Float32Array): void {
@@ -382,6 +406,8 @@ export class BasicPitchDetector implements NoteDetector {
     const capture = this.capture
     this.capture = null
     if (!capture) return
+    capture.listeners.abort()
+    if (capture.timer !== null) clearTimeout(capture.timer)
     if (capture.node) {
       capture.node.port.onmessage = null
       capture.node.disconnect()
