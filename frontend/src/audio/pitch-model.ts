@@ -26,7 +26,9 @@ export interface GraphModelLike {
 async function readOutput(tensor: tf.Tensor): Promise<Float32Array> {
   const values = await tensor.data()
   if (values.length !== OUTPUT_SIZE) {
-    throw new Error(`Model output has ${values.length} values, expected ${OUTPUT_SIZE}.`)
+    throw new Error(
+      `Model output has ${values.length} values, expected ${OUTPUT_SIZE}.`
+    )
   }
   return Float32Array.from(values)
 }
@@ -40,16 +42,20 @@ export class PitchModel {
   private freeAfterRun: GraphModelLike | null = null
   private readonly loadModel: () => Promise<GraphModelLike>
 
-  constructor(load: () => Promise<GraphModelLike> = () => tf.loadGraphModel(MODEL_URL)) {
+  constructor(
+    load: () => Promise<GraphModelLike> = () => tf.loadGraphModel(MODEL_URL)
+  ) {
     this.loadModel = load
   }
 
   load(): Promise<void> {
     if (!this.loading) {
-      const attempt: Promise<void> = this.loadAndWarm(this.generation).catch((err: unknown) => {
-        if (this.loading === attempt) this.loading = null
-        throw err
-      })
+      const attempt: Promise<void> = this.loadAndWarm(this.generation).catch(
+        (err: unknown) => {
+          if (this.loading === attempt) this.loading = null
+          throw err
+        }
+      )
       this.loading = attempt
     }
     return this.loading
@@ -57,7 +63,9 @@ export class PitchModel {
 
   async run(samples: Float32Array): Promise<ModelOutput> {
     if (samples.length !== MODEL_WINDOW) {
-      throw new RangeError(`Expected ${MODEL_WINDOW} samples, got ${samples.length}.`)
+      throw new RangeError(
+        `Expected ${MODEL_WINDOW} samples, got ${samples.length}.`
+      )
     }
     const model = this.model
     if (!model) throw new Error('Model is not loaded.')
@@ -98,7 +106,10 @@ export class PitchModel {
     }
   }
 
-  private async infer(model: GraphModelLike, samples: Float32Array): Promise<ModelOutput> {
+  private async infer(
+    model: GraphModelLike,
+    samples: Float32Array
+  ): Promise<ModelOutput> {
     const tensors: tf.Tensor[] = []
     try {
       const input = tf.tensor(samples, [1, MODEL_WINDOW, 1])

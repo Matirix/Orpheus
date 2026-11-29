@@ -27,22 +27,30 @@ function deferred<T>() {
  */
 function fakeGraph(options: { outputs?: () => tf.Tensor[] } = {}) {
   const hold: { gate: Promise<void> | null } = { gate: null }
-  const execute = vi.fn<(input: tf.Tensor, names: string[]) => tf.Tensor[]>(() => {
-    const outs = options.outputs
-      ? options.outputs()
-      : [tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]), tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES])]
-    const gate = hold.gate
-    if (gate) {
-      for (const t of outs) {
-        t.data = (async () => {
-          await gate
-          return new Float32Array(MODEL_FRAMES * MODEL_PITCHES)
-        }) as tf.Tensor['data']
+  const execute = vi.fn<(input: tf.Tensor, names: string[]) => tf.Tensor[]>(
+    () => {
+      const outs = options.outputs
+        ? options.outputs()
+        : [
+            tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]),
+            tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]),
+          ]
+      const gate = hold.gate
+      if (gate) {
+        for (const t of outs) {
+          t.data = (async () => {
+            await gate
+            return new Float32Array(MODEL_FRAMES * MODEL_PITCHES)
+          }) as tf.Tensor['data']
+        }
       }
+      return outs
     }
-    return outs
-  })
-  const graph: GraphModelLike & { execute: typeof execute; dispose: ReturnType<typeof vi.fn> } = {
+  )
+  const graph: GraphModelLike & {
+    execute: typeof execute
+    dispose: ReturnType<typeof vi.fn>
+  } = {
     execute,
     dispose: vi.fn(),
   }
@@ -93,7 +101,9 @@ describe('PitchModel', () => {
       return extra
     })
 
-    await expect(model.run(silence())).rejects.toThrow('Model returned 3 outputs, expected 2.')
+    await expect(model.run(silence())).rejects.toThrow(
+      'Model returned 3 outputs, expected 2.'
+    )
 
     expect(tf.memory().numTensors).toBe(before)
     expect(extra.every((t) => t.isDisposed)).toBe(true)
@@ -105,8 +115,13 @@ describe('PitchModel', () => {
     const model = new PitchModel(async () => graph)
     await model.load()
     const before = tf.memory().numTensors
-    const outs = [tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]), tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES])]
-    vi.spyOn(outs[0] as tf.Tensor, 'data').mockRejectedValue(new Error('read failed'))
+    const outs = [
+      tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]),
+      tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]),
+    ]
+    vi.spyOn(outs[0] as tf.Tensor, 'data').mockRejectedValue(
+      new Error('read failed')
+    )
     graph.execute.mockImplementationOnce(() => outs)
 
     await expect(model.run(silence())).rejects.toThrow('read failed')
@@ -126,7 +141,9 @@ describe('PitchModel', () => {
     const gate = deferred<void>()
     hold.gate = gate.promise
     const first = model.run(silence())
-    await expect(model.run(silence())).rejects.toThrow('A model run is already in progress.')
+    await expect(model.run(silence())).rejects.toThrow(
+      'A model run is already in progress.'
+    )
     gate.resolve()
     await first
     model.dispose()
