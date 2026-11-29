@@ -53,6 +53,7 @@ class FakeTarget {
 
 class FakeTrack extends FakeTarget {
   label = 'Test microphone'
+  readyState: 'live' | 'ended' = 'live'
   settings: Record<string, unknown> | undefined = { echoCancellation: false }
   getSettings: (() => Record<string, unknown>) | undefined = () =>
     this.settings ?? {}
@@ -566,6 +567,94 @@ describe('detector lifecycle', () => {
       expect(second).not.toHaveBeenCalled()
     }
   )
+
+  it('reports a cancelled start as AbortError', async () => {
+    // Case 1: Stop during the mic prompt, then the prompt is denied.
+    const detector = makeDetector()
+    let deny!: (reason: unknown) => void
+    const denied = new Promise<FakeStream>((_, reject) => {
+      deny = reject
+    })
+    getUserMedia.mockReturnValueOnce(denied)
+    const starting = detector
+      .start(context as unknown as AudioContext)
+      .catch((e: unknown) => e)
+    await flush()
+    detector.stop()
+    deny(new DOMException('Denied.', 'NotAllowedError'))
+    expect(await starting).toMatchObject({ name: 'AbortError' })
+
+    // Case 2: dispose() while the model loads.
+    const graph = {
+      execute: vi.fn((): tf.Tensor[] => [
+        tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]),
+        tf.zeros([1, MODEL_FRAMES, MODEL_PITCHES]),
+      ]),
+      dispose: vi.fn(),
+    }
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const loading = makeDetector(
+      new PitchModel(async () => {
+        await gate
+        return graph
+      })
+    )
+    const started = loading
+      .start(context as unknown as AudioContext)
+      .catch((e: unknown) => e)
+    await flush()
+    loading.dispose()
+    finish()
+    expect(await started).toMatchObject({ name: 'AbortError' })
+    expect(graph.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [
+      'the context is suspended',
+      () => (context.state = 'suspended'),
+      'Audio was interrupted. Press Play to start again.',
+    ],
+    [
+      'the track has ended',
+      () => (track.readyState = 'ended'),
+      'The microphone was disconnected. Press Play to start again.',
+    ],
+  ])(
+    'reports an interruption during start-up: %s',
+    async (_name, change, message) => {
+      context.audioWorklet.addModule.mockImplementationOnce(async () => {
+        change()
+      })
+      const detector = makeDetector()
+      const interrupted = vi.fn()
+      detector.onInterrupted(interrupted)
+
+      const starting = detector
+        .start(context as unknown as AudioContext)
+        .catch((e: unknown) => e)
+
+      expect(await starting).toMatchObject({ name: 'AbortError' })
+      expect(interrupted).toHaveBeenCalledTimes(1)
+      expect(interrupted).toHaveBeenCalledWith(message)
+      expect(track.stop).toHaveBeenCalled()
+    }
+  )
+
+  it('closes its own context when the sample rate is unsupported', async () => {
+    const own = new FakeContext()
+    own.sampleRate = 16000
+    nextContext = own
+    const detector = makeDetector()
+
+    await expect(detector.start()).rejects.toThrow(RangeError)
+    detector.stop()
+
+    expect(own.close).toHaveBeenCalledTimes(1)
+  })
 
   it('stops the earlier run when start is called again', async () => {
     const detector = makeDetector()

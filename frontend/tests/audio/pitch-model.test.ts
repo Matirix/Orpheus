@@ -184,6 +184,7 @@ describe('PitchModel', () => {
 
     await expect(pending).rejects.toThrow('Model was disposed while loading.')
     expect(graph.dispose).toHaveBeenCalledTimes(1)
+    expect(graph.execute).not.toHaveBeenCalled()
 
     await model.load()
     expect(loader).toHaveBeenCalledTimes(2)

@@ -39,7 +39,7 @@ interface Capture {
   readonly id: number
   readonly ctx: AudioContext
   readonly ownsCtx: boolean
-  readonly buffer: CaptureBuffer
+  buffer: CaptureBuffer | null
   readonly tracker: OnsetTracker
   stream: MediaStream | null
   source: MediaStreamAudioSourceNode | null
@@ -150,7 +150,7 @@ export class BasicPitchDetector implements NoteDetector {
       id,
       ctx: audio,
       ownsCtx: ctx === undefined,
-      buffer: new CaptureBuffer(audio.sampleRate),
+      buffer: null,
       tracker: new OnsetTracker(),
       stream: null,
       source: null,
@@ -166,6 +166,8 @@ export class BasicPitchDetector implements NoteDetector {
     this.failedPasses = 0
     this.skippedSeconds = 0
     try {
+      const buffer = new CaptureBuffer(audio.sampleRate)
+      capture.buffer = buffer
       // Before the first await, so Safari keeps the tap's permission to start audio.
       const resuming = audio.resume()
       await resuming
@@ -206,7 +208,7 @@ export class BasicPitchDetector implements NoteDetector {
       node.port.onmessage = (e: MessageEvent<CaptureBatch>) => {
         if (this.runId !== id) return
         this.chunkCount++
-        const result = capture.buffer.push(e.data)
+        const result = buffer.push(e.data)
         this.inputLevel = result.rms
         if (result.rms >= this.settings.gate) capture.lastLoud = result.endTime
         this.send(id, this.levelCbs, result.rms, result.peak, result.endTime)
@@ -220,10 +222,15 @@ export class BasicPitchDetector implements NoteDetector {
       this.baseLatencyMs = toMs(audio.baseLatency)
       this.outputLatencyMs = toMs(audio.outputLatency)
       this.watchInterruptions(capture, track)
+      // These can happen during start-up, before the listeners are added.
+      if (track.readyState === 'ended') this.interrupt(id, MIC_GONE)
+      else if (audio.state !== 'running') this.interrupt(id, AUDIO_STOPPED)
+      this.assertCurrent(id)
       this.send(id, this.startedCbs, this.inputLabel)
       this.assertCurrent(id)
     } catch (err) {
-      if (this.runId === id) this.stop()
+      if (this.runId !== id) throw cancelled()
+      this.stop()
       throw err
     }
     void this.pass(id)
@@ -318,7 +325,7 @@ export class BasicPitchDetector implements NoteDetector {
     }
 
     // One snapshot per pass, so its samples and times match.
-    const snap = capture.buffer.snapshot()
+    const snap = capture.buffer?.snapshot()
     if (!snap) {
       this.schedule(capture, IDLE_MS)
       return

@@ -95,7 +95,9 @@ export class PitchModel {
     let loaded: GraphModelLike | null = null
     try {
       loaded = await this.loadModel()
-      await this.infer(loaded, new Float32Array(MODEL_WINDOW))
+      if (generation === this.generation) {
+        await this.infer(loaded, new Float32Array(MODEL_WINDOW))
+      }
       if (generation !== this.generation) {
         throw new Error('Model was disposed while loading.')
       }
