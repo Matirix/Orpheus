@@ -19,6 +19,7 @@ interface Internals {
   magnitude: Float64Array
   expected: Int32Array
   expectedCount: number
+  passes: Int32Array
 }
 
 function internals(core: ExpectedNoteCore): Internals {
@@ -175,6 +176,22 @@ describe('expected-note core', () => {
           expect(hits, `${midi} with C4 expected at ${rate}`).toEqual([])
         }
       }
+      // Neighbours and octaves of the low and high expected pitches.
+      for (const [expected, played] of [
+        [48, 47],
+        [48, 49],
+        [60, 77],
+      ]) {
+        const hits = playAndListen(
+          rate,
+          [expected],
+          [{ midi: played, at: LEAD_S }],
+          0.8
+        )
+        expect(hits, `${played} with ${expected} expected at ${rate}`).toEqual(
+          []
+        )
+      }
     }
   })
 
@@ -198,6 +215,21 @@ describe('expected-note core', () => {
       1
     )
     expect(quiet).toEqual([])
+
+    // A C4 attack that passes every check except the gate. Only the gate rejects it.
+    const samples = render(44100, 1, [{ midi: 60, at: LEAD_S, scale: 0.02 }])
+    const gated = new ExpectedNoteCore(44100)
+    gated.setExpected([60])
+    const gatedHits: Hit[] = []
+    feed(gated, samples, 0, BLOCK, gatedHits)
+    expect(gatedHits).toEqual([])
+
+    const open = new ExpectedNoteCore(44100)
+    open.setExpected([60])
+    open.setGate(0)
+    const openHits: Hit[] = []
+    feed(open, samples, 0, BLOCK, openHits)
+    expect(openHits.map((h) => h.midi)).toEqual([60])
   })
 
   it('detects chords and expected octaves at 44.1 and 48 kHz', () => {
@@ -315,6 +347,66 @@ describe('expected-note core', () => {
 
     expect(hits.map((h) => h.midi)).toEqual([60])
     expect(expectedList(core)).toEqual([60])
+  })
+
+  it('does not reuse history across a jump in frames', () => {
+    const rate = 44100
+    // Forward by one second, and backward by 0.1 s, as if the clock went wrong.
+    for (const jump of [rate, -4410]) {
+      const core = new ExpectedNoteCore(rate)
+      core.setExpected([60])
+      const frame = feed(core, render(rate, 0.5, []), 0)
+      // The note is already steady when the audio resumes, so it has no attack.
+      const steady = render(rate, 1, [{ midi: 60, at: 0 }]).subarray(
+        Math.round(0.25 * rate)
+      )
+      const hits: Hit[] = []
+      feed(core, steady, frame + jump, BLOCK, hits)
+      expect(hits, `jump of ${jump} frames`).toEqual([])
+      expect(expectedList(core)).toEqual([60])
+    }
+  })
+
+  it('needs two passing hops in a row', () => {
+    const rate = 44100
+    const core = new ExpectedNoteCore(rate)
+    core.setExpected([60])
+    const samples = render(rate, 0.8, [{ midi: 60, at: LEAD_S }])
+    // The count of passing hops before each block; recorded when that block hits.
+    const countsAtHit: number[] = []
+    let frame = 0
+    for (let at = 0; at < samples.length; at += 512) {
+      const part = samples.subarray(at, Math.min(at + 512, samples.length))
+      const before = internals(core).passes[60] ?? 0
+      core.process(part, frame, () => countsAtHit.push(before))
+      frame += part.length
+    }
+    expect(countsAtHit).toEqual([1])
+  })
+
+  it('rejects a note with weak odd partials', () => {
+    // Odd partials are at 0.007 and even ones at 0.04: the odd group is weaker than
+    // the even group, which check 4 rejects as an octave above a lower note.
+    const rate = 44100
+    const core = new ExpectedNoteCore(rate)
+    core.setExpected([60])
+    const samples = render(rate, 0.8, [])
+    const f0 = frequencyOf(60)
+    const start = Math.round(LEAD_S * rate)
+    for (let i = start; i < samples.length; i++) {
+      const tau = (i - start) / rate
+      const envelope = Math.min(1, tau / 0.002) * Math.exp(-3 * tau)
+      let value = 0
+      for (let h = 1; h <= 8; h++) {
+        const f = h * f0 * Math.sqrt(1 + 0.0004 * h * h)
+        const amplitude = h % 2 === 1 ? 0.007 : 0.04
+        value += amplitude * Math.sin(2 * Math.PI * f * tau)
+      }
+      samples[i] = (samples[i] ?? 0) + value * envelope
+    }
+    const hits: Hit[] = []
+    feed(core, samples, 0, BLOCK, hits)
+    expect(hits).toEqual([])
   })
 
   it('validates its settings', () => {
