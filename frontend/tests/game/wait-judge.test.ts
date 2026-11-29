@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { WaitJudge } from '../../src/game/wait-judge'
 import type { NoteOnEvent } from '../../src/audio/events'
-import type { JudgedNote } from '../../src/game/judge'
+import type { Judge, JudgedNote } from '../../src/game/judge'
 
 function strike(midi: number, time = 0): NoteOnEvent {
   return { midi, time, confidence: 0.9, source: 'mic', provisional: false }
@@ -107,7 +107,7 @@ describe('WaitJudge', () => {
   })
 
   it('never misses a note while waiting', () => {
-    const judge = new WaitJudge([note('a', 60, 0), note('b', 62, 1)], 0)
+    const judge: Judge = new WaitJudge([note('a', 60, 0), note('b', 62, 1)], 0)
     judge.addGap(0, 100)
     expect(judge.advance(1000)).toEqual([])
     expect(judge.stateOf('b')).toBe(0)
