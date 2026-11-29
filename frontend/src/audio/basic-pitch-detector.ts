@@ -368,6 +368,8 @@ export class BasicPitchDetector implements NoteDetector {
       if (this.modelCall === call) this.modelCall = null
     }
     if (this.runId !== id) return
+    // The model call worked, even if its result is stale.
+    this.failedPasses = 0
     if (capture.epoch !== epoch) {
       // The audio restarted during inference, so this result is stale.
       this.schedule(capture, 0)
@@ -378,7 +380,6 @@ export class BasicPitchDetector implements NoteDetector {
     this.inferMs = this.inferMs ? this.inferMs * 0.8 + ms * 0.2 : ms
     this.snapshotAgeMs =
       Math.max(0, capture.ctx.currentTime - snap.endTime) * 1000
-    this.failedPasses = 0
 
     const update = capture.tracker.process(
       {
