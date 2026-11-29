@@ -280,6 +280,14 @@ describe('song library', () => {
   })
 })
 
+/** UTF-16LE text with a byte-order mark, as a Windows editor saves it. */
+function utf16(text: string): Uint8Array {
+  return new Uint8Array([0xff, 0xfe, ...Array.from(text).flatMap((ch) => {
+    const c = ch.charCodeAt(0)
+    return [c & 0xff, c >> 8]
+  })])
+}
+
 describe('score client', () => {
   const XML = `<?xml version="1.0"?>
 <score-partwise>
@@ -316,14 +324,26 @@ describe('score client', () => {
     const generated = await library.load('Generated')
     expect(generated?.draft).toBe(true)
     expect(generated?.source).toBe('transcription')
+
+    // The library decodes the bytes itself: response.text() would read UTF-16 as UTF-8.
+    const wide = utf16(XML)
+    stubFetch(
+      (input) =>
+        String(input).replace(/^https?:\/\/[^/]+/, '') === '/api/songs'
+          ? json([{ id: 'wide', title: 'Wide', created: null, kind: 'musicxml' }])
+          : null,
+      () => new Response(wide),
+    )
+    const wideLibrary = new SongLibrary()
+    await wideLibrary.list()
+    const wideSong = await wideLibrary.load('Wide')
+    expect(wideSong?.parts[0]?.notes[0]?.midi).toBe(60)
+    expect(wideSong?.draft).toBe(false)
   })
 
   it('sends UTF-16 score bytes unchanged and decodes them', async () => {
     const fetchMock = stubFetch(songServer().handle)
-    const bytes = new Uint8Array([0xff, 0xfe, ...Array.from(XML).flatMap((ch) => {
-      const c = ch.charCodeAt(0)
-      return [c & 0xff, c >> 8]
-    })])
+    const bytes = utf16(XML)
     const id = await saveScore('Wide', new Blob([bytes], { type: 'application/vnd.recordare.musicxml+xml' }))
 
     expect(id).toBe('song1')
