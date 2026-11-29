@@ -13,7 +13,8 @@ export interface SongRow {
   id: string
   title: string
   created: string | null
-  kind: 'midi' | 'song'
+  kind: 'midi' | 'song' | 'musicxml'
+  draft: boolean // true for a generated score nobody has checked
 }
 
 function toRow(value: unknown): SongRow | null {
@@ -21,12 +22,13 @@ function toRow(value: unknown): SongRow | null {
   const row = value as Record<string, unknown>
   if (typeof row['id'] !== 'string' || !row['id']) return null
   if (typeof row['title'] !== 'string' || !row['title']) return null
-  if (row['kind'] !== 'midi' && row['kind'] !== 'song') return null
+  if (row['kind'] !== 'midi' && row['kind'] !== 'song' && row['kind'] !== 'musicxml') return null
   return {
     id: row['id'],
     title: row['title'],
     created: typeof row['created'] === 'string' ? row['created'] : null,
     kind: row['kind'],
+    draft: row['draft'] === true,
   }
 }
 
@@ -81,6 +83,29 @@ export async function saveSong(title: string, song: Song): Promise<string> {
   const id = body['id']
   if (typeof id !== 'string' || !id) {
     throw new Error('The backend did not store the song.')
+  }
+  return id
+}
+
+/** Stores an uploaded MusicXML file byte for byte. The server checks it; the browser parses it. */
+export async function saveScore(title: string, xml: string | Blob): Promise<string> {
+  let res: Response
+  try {
+    res = await fetch(`${apiBase()}/api/scores?title=${encodeURIComponent(title)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml' },
+      body: xml,
+    })
+  } catch {
+    throw unreachable()
+  }
+  const body = await bodyOf(res)
+  if (!res.ok) {
+    throw new Error(serverMessage(body) ?? `Could not save the score (${res.status}).`)
+  }
+  const id = body['id']
+  if (typeof id !== 'string' || !id) {
+    throw new Error('The backend did not store the score.')
   }
   return id
 }
