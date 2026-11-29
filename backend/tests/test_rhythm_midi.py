@@ -91,12 +91,31 @@ def test_note_ids_are_stable(tmp_path: Path):
     assert midi_io.read_notes(path) == notes
 
 
-def test_rejects_unusable_midi(tmp_path: Path):
+class _DamagedFile(Exception):
+    """Stands in for an error mido raises that is not one of the ones we expect."""
+
+
+def _failing(error: Exception):
+    def broken(*args, **kwargs):
+        raise error
+
+    return broken
+
+
+def test_rejects_unusable_midi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     garbage = tmp_path / "garbage.mid"
     garbage.write_bytes(b"this is not a MIDI file at all")
     with pytest.raises(RhythmError, match="^The transcription could not be read.$") as caught:
         midi_io.read_notes(garbage)
     assert caught.value.__cause__ is not None
+
+    # mido raises other types for some damaged files; each one must still be unreadable.
+    for error in (IndexError("list index out of range"), _DamagedFile("bad")):
+        with monkeypatch.context() as patch:
+            patch.setattr(midi_io.mido, "MidiFile", _failing(error))
+            with pytest.raises(RhythmError, match="^The transcription could not be read.$") as seen:
+                midi_io.read_notes(garbage)
+        assert seen.value.__cause__ is error
 
     empty = _write(tmp_path / "empty.mid", [[(0, mido.MetaMessage("end_of_track"))]])
     with pytest.raises(RhythmError, match="^The transcription has no playable notes.$"):

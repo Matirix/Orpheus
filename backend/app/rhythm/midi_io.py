@@ -20,7 +20,7 @@ def read_notes(path: Path) -> list[PerfNote]:
         try:
             mid = mido.MidiFile(file=stream)
             events = list(mido.merge_tracks(mid.tracks))
-        except (EOFError, OSError, ValueError) as e:
+        except Exception as e:  # mido raises many types for damaged files; all mean unreadable
             raise RhythmError(UNREADABLE) from e
     # SMPTE timing stores a negative division, which has no tempo to convert with.
     if mid.ticks_per_beat <= 0:
