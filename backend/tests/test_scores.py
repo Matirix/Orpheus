@@ -225,3 +225,25 @@ def test_generated_score_is_a_protected_draft(work_dir: Path):
         assert status == 200
         assert json.loads(reply)["id"] == "gen000000001"
     assert _folder_files(folder) == before
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+@pytest.mark.parametrize("upload", ["score", "song"])
+def test_upload_never_joins_an_unfinished_conversion(work_dir: Path, status: str, upload: str):
+    busy = work_dir / "busy000000001"
+    busy.mkdir()
+    store.write_json(busy / store.SIDECAR, {"title": "Clair", "status": status})
+    before = _folder_files(busy)
+
+    first = _save(upload, "Clair")
+    second = _save(upload, "Clair")
+
+    assert first != "busy000000001"
+    assert _folder_files(busy) == before
+    assert second == first
+
+
+def _save(kind: str, title: str) -> str:
+    if kind == "score":
+        return songs.save_score(title, SCORE)
+    return songs.save_song(title, SONG)
