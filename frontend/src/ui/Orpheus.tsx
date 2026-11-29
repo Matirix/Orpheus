@@ -17,6 +17,8 @@ import { ResultsPanel } from './panels/ResultsPanel'
 import { MicSetupPanel } from './panels/MicSetupPanel'
 import { RhythmPanel } from './panels/RhythmPanel'
 import { PracticeControls } from './controls/PracticeControls'
+import { LoopControls } from './controls/LoopControls'
+import { DEFAULT_RAMP, rangeFromMeasures } from '../game/loop'
 import './Orpheus.css'
 
 const BUILTIN_PREFIX = 'builtin:'
@@ -120,6 +122,7 @@ export function Orpheus() {
     playRunning: false,
     scoreText: '',
     diagnostics: EMPTY_DIAGNOSTICS,
+    lap: 0,
   })
   const [busy, setBusy] = useState('')
   // Kept apart from `busy`: a conversion or an upload transcription runs for
@@ -149,6 +152,12 @@ export function Orpheus() {
   const [practiceKey, setPracticeKey] = useState('all')
   const [otherNotes, setOtherNotesState] = useState<OtherNotes>('show')
   const [playNotice, setPlayNotice] = useState('')
+  // The loop: measure indexes, and whether it and its speed-up are on.
+  const [loopFirst, setLoopFirst] = useState(0)
+  const [loopLast, setLoopLast] = useState(() => Math.min(3, (initial?.song.measures.length ?? 1) - 1))
+  const [loopOn, setLoopOn] = useState(false)
+  const [rampOn, setRampOn] = useState(false)
+  const [loopError, setLoopError] = useState('')
   // A Play request that is still starting. Pressing Stop then cancels it.
   const playPendingRef = useRef(false)
   // Bumped on every selection. A load or import that finishes after a newer selection is ignored.
@@ -292,6 +301,34 @@ export function Orpheus() {
     [changeOtherNotes, otherNotes]
   )
 
+  /** A new song starts with its first bars (through bar 4, or the last bar) and no loop. */
+  const resetLoopFor = useCallback((song: Song) => {
+    setLoopFirst(0)
+    setLoopLast(Math.min(3, song.measures.length - 1))
+    setLoopOn(false)
+    setRampOn(false)
+    setLoopError('')
+  }, [])
+
+  /** Gives the engine the chosen bars, or none. Speed-up only with the loop. */
+  const applyLoop = useCallback(
+    (first: number, last: number, on: boolean, ramp: boolean) => {
+      if (!on) {
+        engine.setLoop(null)
+        return
+      }
+      const range = loaded ? rangeFromMeasures(loaded.song, first, last) : null
+      if (!range) return
+      try {
+        engine.setLoop(range, ramp ? DEFAULT_RAMP : null)
+        setLoopError('')
+      } catch (err) {
+        setLoopError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [engine, loaded]
+  )
+
   /** Hands a loaded song to the engine: once per selection, never from an effect. */
   const applySong = useCallback(
     (id: string, song: Song) => {
@@ -323,7 +360,9 @@ export function Orpheus() {
       setPlayNotice('')
       library.load(id).then(
         (song) => {
-          if (seq === selectionRef.current) applySong(id, song)
+          if (seq !== selectionRef.current) return
+          resetLoopFor(song)
+          applySong(id, song)
         },
         (err: unknown) => {
           if (seq !== selectionRef.current) return
@@ -332,7 +371,7 @@ export function Orpheus() {
         }
       )
     },
-    [applySong, engine, releaseMic]
+    [applySong, engine, releaseMic, resetLoopFor]
   )
 
   /**
@@ -549,6 +588,69 @@ export function Orpheus() {
     }
   }, [clock, engine, loadSound, releaseMic, status.demoPlaying])
 
+  /**
+   * Starts the microphone and then the run, from the tap. Other notes sound only
+   * when `timed` and chosen. A Stop during this start cancels it.
+   */
+  const startPlayRun = useCallback(
+    async (timed: boolean) => {
+      // Other notes sound only in Timed mode, and only when they were chosen.
+      const accompany = otherNotes === 'play' && timed
+      setPlayNotice('')
+      // Starting Play also cancels any Listen that is still loading.
+      const run = ++micRunRef.current
+      playPendingRef.current = true
+      setBusy(REQUESTING_MIC)
+      try {
+        // Resume before any await, so the tap still counts in Safari. clock.start() does the same.
+        const audio = accompany ? clock.start() : clock.resume()
+        audio.catch(noop)
+        // A failed sound is not a failed Play: the notes that are not played simply stay silent.
+        const sound = accompany
+          ? audio
+              .then(() => loadSound())
+              .then(
+                () => true,
+                (err: unknown) => {
+                  console.warn('Other notes will not sound', err)
+                  return false
+                }
+              )
+          : Promise.resolve(true)
+        const detector = await getDetector()
+        if (run !== micRunRef.current) throw cancelledStart()
+        // start() is what prompts for the microphone. It resumes its context first.
+        const started = detector.start(clock.context())
+        await Promise.all([started, audio])
+        const soundReady = await sound
+        if (run !== micRunRef.current) throw cancelledStart()
+        playPendingRef.current = false
+        engine.setInputActive(true)
+        engine.startPlay()
+        if (accompany && !soundReady) {
+          setPlayNotice('Playing without the other notes because their sound could not be loaded.')
+        }
+      } catch (err) {
+        if (!isCancelled(err)) {
+          // A failed start after the microphone opened must not leave it on.
+          releaseMic()
+          const name = err instanceof Error ? err.name : ''
+          const reason =
+            name === 'NotAllowedError' || name === 'SecurityError'
+              ? 'microphone permission was denied'
+              : err instanceof Error
+                ? err.message
+                : String(err)
+          setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
+        }
+      } finally {
+        if (run === micRunRef.current) playPendingRef.current = false
+        setBusy('')
+      }
+    },
+    [clock, engine, getDetector, loadSound, otherNotes, releaseMic]
+  )
+
   const handlePlay = useCallback(async () => {
     if (status.playRunning) {
       engine.stopPlay()
@@ -568,60 +670,49 @@ export function Orpheus() {
       engine.startPlay()
       return
     }
-    // Other notes sound only in Timed mode, and only when they were chosen.
-    const accompany = otherNotes === 'play' && mode === 'timed'
-    setPlayNotice('')
-    // Starting Play also cancels any Listen that is still loading.
-    const run = ++micRunRef.current
-    playPendingRef.current = true
-    setBusy(REQUESTING_MIC)
-    try {
-      // Resume before any await, so the tap still counts in Safari. clock.start() does the same.
-      const audio = accompany ? clock.start() : clock.resume()
-      audio.catch(noop)
-      // A failed sound is not a failed Play: the notes that are not played simply stay silent.
-      const sound = accompany
-        ? audio
-            .then(() => loadSound())
-            .then(
-              () => true,
-              (err: unknown) => {
-                console.warn('Other notes will not sound', err)
-                return false
-              }
-            )
-        : Promise.resolve(true)
-      const detector = await getDetector()
-      if (run !== micRunRef.current) throw cancelledStart()
-      // start() is what prompts for the microphone. It resumes its context first.
-      const started = detector.start(clock.context())
-      await Promise.all([started, audio])
-      const soundReady = await sound
-      if (run !== micRunRef.current) throw cancelledStart()
-      playPendingRef.current = false
-      engine.setInputActive(true)
-      engine.startPlay()
-      if (accompany && !soundReady) {
-        setPlayNotice('Playing without the other notes because their sound could not be loaded.')
+    await startPlayRun(mode === 'timed')
+  }, [engine, loaded, mode, releaseMic, startPlayRun, status.playRunning])
+
+
+  /**
+   * The weak-bar button: loops the range in Timed mode and starts Play from the tap.
+   * Ignored while a song loads, or for an empty range.
+   */
+  const practiseRange = useCallback(
+    (startBeat: number, endBeat: number) => {
+      const song = loaded?.song
+      if (!song || songLoading || !(endBeat > startBeat)) return
+      const measures = song.measures
+      // Bars whose edges match the range; otherwise the bar holding the start and the last bar that overlaps.
+      let first = measures.findIndex((m) => Math.abs(m.startBeat - startBeat) <= 1e-6)
+      if (first < 0) first = measures.findIndex((m) => m.startBeat <= startBeat && startBeat < m.startBeat + m.beats)
+      let last = measures.findIndex((m) => Math.abs(m.startBeat + m.beats - endBeat) <= 1e-6)
+      if (last < 0) {
+        measures.forEach((m, i) => {
+          if (m.startBeat < endBeat && m.startBeat + m.beats > startBeat) last = i
+        })
       }
-    } catch (err) {
-      if (!isCancelled(err)) {
-        // A failed start after the microphone opened must not leave it on.
-        releaseMic()
-        const name = err instanceof Error ? err.name : ''
-        const reason =
-          name === 'NotAllowedError' || name === 'SecurityError'
-            ? 'microphone permission was denied'
-            : err instanceof Error
-              ? err.message
-              : String(err)
-        setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
+      if (first < 0 || last < first) return
+      // End any run and Listen first, so starting Play below cannot end the new run.
+      engine.stopPlay()
+      engine.stopDemo()
+      releaseMic()
+      try {
+        engine.setLoop({ startBeat, endBeat }, null)
+      } catch {
+        return
       }
-    } finally {
-      if (run === micRunRef.current) playPendingRef.current = false
-      setBusy('')
-    }
-  }, [clock, engine, getDetector, loaded, loadSound, mode, otherNotes, releaseMic, status.playRunning])
+      engine.setMode('timed')
+      setMode('timed')
+      setLoopFirst(first)
+      setLoopLast(last)
+      setLoopOn(true)
+      setRampOn(false)
+      setLoopError('')
+      void startPlayRun(true)
+    },
+    [engine, loaded, releaseMic, songLoading, startPlayRun]
+  )
 
   /** Adds a saved entry to the menu, refreshes the list, and selects it. */
   const showSaved = useCallback(
@@ -825,6 +916,28 @@ export function Orpheus() {
             {status.demoPlaying ? 'Stop' : 'Listen'}
           </button>
         </div>
+        <LoopControls
+          measures={loaded?.song.measures ?? []}
+          first={loopFirst}
+          last={loopLast}
+          enabled={loopOn}
+          rampEnabled={rampOn}
+          disabled={status.playRunning || status.demoPlaying || songLoading || busy !== ''}
+          error={loopError}
+          onChange={(first, last) => {
+            setLoopFirst(first)
+            setLoopLast(last)
+            applyLoop(first, last, loopOn, rampOn)
+          }}
+          onEnabled={(on) => {
+            setLoopOn(on)
+            applyLoop(loopFirst, loopLast, on, rampOn)
+          }}
+          onRamp={(ramp) => {
+            setRampOn(ramp)
+            applyLoop(loopFirst, loopLast, loopOn, ramp)
+          }}
+        />
         <PracticeControls
           options={practiceOpts}
           selectedKey={practiceKey}
@@ -922,7 +1035,7 @@ export function Orpheus() {
         songId={songId}
         running={status.playRunning}
         reloadSong={reloadSong}
-        practiseRange={noop}
+        practiseRange={practiseRange}
       />
       <MicSetupPanel
         engine={engine}
@@ -932,7 +1045,7 @@ export function Orpheus() {
         songId={songId}
         running={status.playRunning}
         reloadSong={reloadSong}
-        practiseRange={noop}
+        practiseRange={practiseRange}
       />
       <RhythmPanel
         engine={engine}
@@ -942,7 +1055,7 @@ export function Orpheus() {
         songId={songId}
         running={status.playRunning}
         reloadSong={reloadSong}
-        practiseRange={noop}
+        practiseRange={practiseRange}
       />
 
       <div className="instrument">

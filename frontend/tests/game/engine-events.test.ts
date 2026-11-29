@@ -463,7 +463,9 @@ describe('uncertain and extra notes', () => {
 
 describe('tempo changes during the count-in', () => {
   it('moves the opening time with the tempo', () => {
-    // faster: the note moves from 2.0 s to 0.67 s, so a strike at 0.67 s must count
+    // Speeds are a percentage of the song's 120 BPM, limited to 25-100%.
+    // Faster: at 50% the first note (beat 0) is at 2.0 s; at 100% it moves to about 1.05 s,
+    // so a strike at 1.05 s must count even though it is before the old opening time.
     const faster = setup([
       { midi: 60, startBeat: 0, beats: 1 },
       { midi: 62, startBeat: 8, beats: 1 },
@@ -472,18 +474,18 @@ describe('tempo changes during the count-in', () => {
     faster.engine.setInputActive(true)
     faster.engine.startPlay()
     faster.clock.time = 0.1
-    faster.engine.setBpm(200)
-    faster.clock.time = 0.67
-    faster.engine.handleEvent(mic(60, 0.67))
+    faster.engine.setBpm(120)
+    faster.clock.time = 1.05
+    faster.engine.handleEvent(mic(60, 1.05))
     expect(faster.engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit'])
 
-    // slower: the note moves from 0.6 s to 2.6 s, so an early strike is not a player's note
+    // Slower: at 100% the first note is at 1.0 s; at 50% it moves to 2.0 s, so an
+    // early strike at 1.0 s is not a player's note.
     const slower = setup([{ midi: 60, startBeat: 0, beats: 1 }])
-    slower.engine.setBpm(200)
     slower.engine.setInputActive(true)
     slower.engine.startPlay()
     slower.clock.time = 0.1
-    slower.engine.setBpm(40)
+    slower.engine.setBpm(60)
     slower.clock.time = 1
     slower.engine.handleEvent(mic(65, 1))
     expect(slower.engine.getRunLog()?.entries).toEqual([])

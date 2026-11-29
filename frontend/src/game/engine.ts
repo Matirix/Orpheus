@@ -7,7 +7,7 @@ import { FALLING_HEIGHT, noteName } from '../render/layout'
 import type { AudioClock } from '../playback/clock'
 import { midiToFrequency } from '../playback/clock'
 import type { Hand, Song } from '../songs/types'
-import { meterBeats } from '../songs/model'
+import { meterBeats, songEndBeat } from '../songs/model'
 import { SongClock } from './clock'
 import {
   HIT_WINDOW_S,
@@ -16,13 +16,15 @@ import {
   type NoteState,
   type VerdictEntry,
 } from './judge'
+import { inLoop, isValidLoop, lapQuality, SpeedRamp, type LoopRamp, type LoopRange } from './loop'
 import type { Mode } from './modes'
 import { isSelected, type OtherNotes, type PracticeSelection } from './practice'
 import { NoteScheduler } from './scheduler'
 import { TimedJudge } from './timed-judge'
-import { GROUP_EPSILON_BEATS, WaitJudge } from './wait-judge'
+import { GROUP_EPSILON_BEATS, REPEAT_GUARD_S, WaitJudge } from './wait-judge'
 
 export type { OtherNotes, PracticeSelection } from './practice'
+export type { LoopRamp, LoopRange } from './loop'
 
 export interface GameNote {
   id: string
@@ -51,6 +53,8 @@ export interface EngineStatus {
   playRunning: boolean
   scoreText: string
   diagnostics: Diagnostics
+  /** The newest lap, 0-based. */
+  lap: number
 }
 
 export interface EngineOptions {
@@ -59,16 +63,34 @@ export interface EngineOptions {
   cancelFrame?: (handle: number) => void
 }
 
-/** One run of the song. Later laps (loops) add to the same log. */
+/**
+ * One pass through the song or through the loop. Each lap has its own notes,
+ * judge and timeline, so a late event is judged in the lap where it was played.
+ */
 interface Lap {
   index: number
+  mode: Mode
   notes: GameNote[]
+  /** Notes this lap does not judge: they sound as accompaniment in Timed mode. */
+  others: GameNote[]
   judge: Judge
+  /** Timed laps: the lap's own timeline. */
+  clock: SongClock
+  firstBeat: number
+  startBeat: number
+  endBeat: number
   /** Events at or after this corrected audio time belong to this lap. */
   openTime: number
-  endBeat: number
-  mode: Mode
-  timingReliable: boolean
+  /** How long before openTime a strike still counts (Wait mode's first lap only). */
+  earlyS: number
+  /** Timed laps: the audio time endBeat is reached. */
+  endTime: number | null
+  /** Timed laps: expected time of the last scored note, for the count-in window. */
+  lastExpected: number
+  /** Newest event routed here, for the next Wait lap. */
+  lastEventTime: number
+  heard: boolean
+  totalNotes: number
   entries: VerdictEntry[]
 }
 
@@ -84,6 +106,13 @@ const WAIT_EARLY_S = 0.15
 /** Wait mode eases the display toward the next note. Animation only; judging never reads it. */
 const DISPLAY_SMOOTHING_S = 0.08
 const MAX_DISPLAY_STEP_S = 0.1
+/** A count-in shorter than this keeps the neighbouring laps' windows apart. */
+const MIN_COUNT_IN_S = 0.6
+/** Timed laps still missing after this many are created in one frame: the run stops instead. */
+const MAX_LAPS_PER_FRAME = 20
+const MIN_PERCENT = 25
+const MAX_PERCENT = 100
+const BEAT_TOL = 1e-6
 
 export function buildGameNotes(
   song: Song,
@@ -124,6 +153,7 @@ export class GameEngine {
   private readonly keyboard = new KeyboardRenderer()
   private readonly staff = new StaffRenderer()
   private readonly falling = new FallingRenderer()
+  /** Listen's own timeline. Play uses each lap's clock. */
   private readonly songClock = new SongClock()
 
   private readonly statusSubs = new Set<(status: EngineStatus) => void>()
@@ -131,12 +161,10 @@ export class GameEngine {
   private readonly runEndSubs = new Set<(log: RunLog) => void>()
   private readonly provisionalUntil = new Map<string, number>()
 
+  /** The newest lap's notes, or the last ones used by Listen. */
   private notes: GameNote[] = []
   /** The notes drawn: all of them, or only the scored ones when other notes are hidden. */
   private shown: GameNote[] = []
-  /** Notes that are not scored: the accompaniment, when it plays. */
-  private others: GameNote[] = []
-  private songEnd = 0
   private practice: PracticeSelection = { kind: 'all' }
   private otherNotes: OtherNotes = 'show'
   private readonly accompaniment = new NoteScheduler((midi, time, duration) =>
@@ -144,23 +172,39 @@ export class GameEngine {
   )
   private accompanying = false
   private song: Song | null = null
+  /** Current tempo, and the song's own tempo it is a percentage of. */
   private bpm = 120
+  private originalBpm = 120
+  private percent = 100
   private barBeats = 4
+  private loop: LoopRange | null = null
+  private rampSettings: LoopRamp | null = null
+  private ramp: SpeedRamp | null = null
   private mode: Mode = 'timed'
   private inputOffsetMs: number | null = null
   private inputActive = false
 
   private t = 0
-  private lap: Lap | null = null
+  /** Unfinished laps, oldest first. The last one is shown and makes sound. */
+  private laps: Lap[] = []
   private lastProgress: number | null = null
   private lastLog: RunLog | null = null
   private expected: readonly number[] = []
   private detected = new Set<number>()
 
+  // The run's log, shared by all of its laps.
+  private runMode: Mode = 'timed'
+  private runTimingReliable = false
+  private runEntries: VerdictEntry[] = []
+  private runTotal = 0
+  private runLapCount = 0
+
   private demoPlaying = false
   private demoNotes: GameNote[] = []
   private demoNextIndex = 0
   private demoBps = 1
+  private demoStart = 0
+  private demoEnd = 0
 
   private diagnostics: Diagnostics = EMPTY_DIAGNOSTICS
   private lastScoreText = ''
@@ -217,10 +261,15 @@ export class GameEngine {
     this.endRun(false)
     this.stopDemo()
     this.song = song
+    this.originalBpm = song.bpm
+    this.percent = 100
     this.bpm = song.bpm
     this.barBeats = meterBeats(song.meters[0] ?? { numerator: 4, denominator: 4 })
     this.practice = { kind: 'all' }
     this.otherNotes = 'show'
+    this.loop = null
+    this.rampSettings = null
+    this.ramp = null
     this.notes = buildGameNotes(song)
     this.refreshShown()
     this.lastLog = null
@@ -252,24 +301,51 @@ export class GameEngine {
     else this.stopAccompaniment()
   }
 
-  /** Live tempo control. Stops Listen; during Play it changes the speed of pending notes. */
+  /**
+   * Sets the bars that repeat. An invalid range throws before anything changes.
+   * Setting the loop that is already set does nothing. A run and Listen end first.
+   */
+  setLoop(range: LoopRange | null, ramp: LoopRamp | null = null): void {
+    if (range !== null && (!this.song || !isValidLoop(this.song, range))) {
+      throw new RangeError('The loop is not valid.')
+    }
+    const nextRamp = ramp === null ? null : new SpeedRamp(ramp)
+    if (sameRange(range, this.loop) && sameRamp(ramp, this.rampSettings)) return
+    this.endRun(false)
+    this.stopDemo()
+    this.loop = range === null ? null : { startBeat: range.startBeat, endBeat: range.endBeat }
+    this.rampSettings = ramp === null ? null : { ...ramp }
+    this.ramp = nextRamp
+  }
+
+  getLoop(): LoopRange | null {
+    return this.loop
+  }
+
+  /**
+   * Live tempo control, as a percentage of the song's tempo. Stops Listen; during Play
+   * it changes the newest lap only. A change by hand resets the speed ramp.
+   */
   setBpm(bpm: number): void {
-    const next = Math.min(400, Math.max(30, Math.round(bpm)))
-    if (next === this.bpm) return
-    this.bpm = next
+    if (!Number.isFinite(bpm) || !this.song) return
+    const percent = Math.min(MAX_PERCENT, Math.max(MIN_PERCENT, Math.round((100 * bpm) / this.originalBpm)))
+    if (percent === this.percent) return
+    this.percent = percent
+    this.bpm = (this.originalBpm * percent) / 100
+    if (this.rampSettings) this.ramp = new SpeedRamp(this.rampSettings)
     if (this.demoPlaying) {
       this.stopDemo('Stopped')
       return
     }
-    if (this.lap) {
-      this.songClock.setRate(this.clock.now(), next / 60)
-      // Wait mode has no timed notes to move.
-      if (this.lap.judge instanceof TimedJudge) {
-        this.lap.judge.retime((beat) => this.songClock.timeOf(beat))
-        // the opening time follows the first note, so the count-in moves with the tempo
-        const first = this.lap.notes.find((n) => n.scored)
-        if (first) this.lap.openTime = this.songClock.timeOf(first.s) - HIT_WINDOW_S
-      }
+    const lap = this.current()
+    if (lap && lap.mode === 'timed') {
+      const now = this.clock.now()
+      lap.clock.setRate(now, this.bps())
+      // A pending note moves with the tempo; a lap that has heard an event keeps its window.
+      if (lap.judge instanceof TimedJudge) lap.judge.retime((beat) => lap.clock.timeOf(beat))
+      lap.endTime = lap.clock.timeOf(lap.endBeat)
+      const open = lap.clock.timeOf(lap.firstBeat) - HIT_WINDOW_S
+      lap.openTime = lap.heard ? Math.max(lap.openTime, open) : open
       this.publishExpected()
     }
   }
@@ -308,35 +384,40 @@ export class GameEngine {
 
   /** Scores one note-on event. Times are audio seconds; the event may arrive late. */
   handleEvent(event: NoteOnEvent): void {
-    const lap = this.lap
-    if (!lap) return
+    if (this.laps.length === 0) return
     const offset = event.source === 'keyboard' ? 0 : this.offsetSeconds()
     const corrected: NoteOnEvent = { ...event, time: event.time - offset }
-    if (corrected.time < lap.openTime - (lap.mode === 'wait' ? WAIT_EARLY_S : 0)) return
+    const lap = this.routeLap(corrected.time)
+    if (!lap) return
     if (event.provisional) {
-      this.markProvisional(lap, corrected)
+      if (lap === this.current()) this.markProvisional(lap, corrected)
       return
     }
+    lap.heard = true
+    lap.lastEventTime = Math.max(lap.lastEventTime, corrected.time)
     const beat = this.positionAt(lap, corrected.time)
-    this.record(lap.judge.onEvent(corrected, beat))
+    this.record(lap, lap.judge.onEvent(corrected, beat))
     // The last group is complete, so the display stays on it.
     if (lap.mode === 'wait' && lap.judge.done) this.t = beat
+    this.advanceRun()
     this.settle()
   }
 
   /** Finalizes notes that detection has now passed. Gaps are unknown, not missed. */
   handleProgress(progress: DetectionProgress): void {
-    const lap = this.lap
-    if (!lap) return
+    if (this.laps.length === 0) return
     const offset = this.offsetSeconds()
     const until = progress.finalizedUntil - offset
     if (this.lastProgress !== null && until < this.lastProgress) return
     this.lastProgress = until
-    if (progress.gap) {
-      // Save the gap before advancing, so notes it covers are not missed.
-      lap.judge.addGap(progress.gap.from - offset, progress.gap.to - offset)
+    // Each lap hears the gap and the progress, so none of them misses a note the gap covers.
+    for (const lap of [...this.laps]) {
+      if (progress.gap) {
+        lap.judge.addGap(progress.gap.from - offset, progress.gap.to - offset)
+      }
+      this.record(lap, lap.judge.advance(until))
     }
-    this.record(lap.judge.advance(until))
+    this.advanceRun()
     this.settle()
   }
 
@@ -381,35 +462,29 @@ export class GameEngine {
 
     this.notes = buildGameNotes(song, this.practice)
     this.refreshShown()
-    // Only scored notes are judged, counted and expected. The others never change the result.
-    const notes = this.notes.filter((n) => n.scored)
-    if (notes.length === 0) {
+    const now = this.clock.now()
+    const range = this.loop
+    const startBeat = range?.startBeat ?? 0
+    const endBeat = range?.endBeat ?? songEndBeat(song.parts)
+    const timed = this.mode !== 'wait'
+    const lap = timed
+      ? this.createTimedLap(0, now, startBeat, endBeat, null, song)
+      : this.createWaitLap(0, now, startBeat, endBeat, song)
+    // Only scored notes count. With none in the range there is nothing to start.
+    if (!lap) {
       this.setScore('No notes to play.')
       return
     }
-    const now = this.clock.now()
-    this.songClock.reset(now, -COUNTDOWN_BEATS, this.bpm / 60)
-    const judged: JudgedNote[] = notes.map((n) => ({
-      id: n.id,
-      midi: n.m,
-      startBeat: n.s,
-      expectedTime: this.songClock.timeOf(n.s),
-    }))
-    const timed = this.mode !== 'wait'
-    const firstTime = Math.min(...judged.map((j) => j.expectedTime))
-    const firstBeat = Math.min(...notes.map((n) => n.s))
-    this.lap = {
-      index: 0,
-      notes,
-      judge: timed ? new TimedJudge(judged, 0) : new WaitJudge(judged, 0),
-      openTime: timed ? firstTime - HIT_WINDOW_S : now,
-      endBeat: notes.reduce((a, n) => Math.max(a, n.s + n.d), 0),
-      mode: this.mode,
-      timingReliable: timed && this.inputOffsetMs !== null,
-      entries: [],
-    }
+
+    this.runMode = this.mode
+    this.runTimingReliable = timed && this.inputOffsetMs !== null
+    this.runEntries = []
+    this.runTotal = lap.totalNotes
+    this.runLapCount = 1
+    this.laps = [lap]
+    this.setDisplayed(lap)
     // Timed counts in before the song; Wait shows the first note coming in.
-    this.t = timed ? -COUNTDOWN_BEATS : firstBeat - 1
+    this.t = timed ? lap.clock.beatAt(now) : lap.firstBeat - 1
     this.lastFrameMs = Number.NaN
     this.lastProgress = null
     this.lastScoreText = ''
@@ -440,11 +515,14 @@ export class GameEngine {
     this.stopDemo()
     this.notes = buildGameNotes(this.song, this.practice)
     this.refreshShown()
-    this.demoNotes = [...this.notes]
+    // Listen plays every note in the loop, or the whole song without one. Each is played once.
+    this.demoStart = this.loop?.startBeat ?? 0
+    this.demoEnd = this.loop?.endBeat ?? songEndBeat(this.song.parts)
+    this.demoNotes = this.notes.filter((n) => n.s >= this.demoStart - BEAT_TOL && n.s < this.demoEnd - BEAT_TOL)
     this.demoNextIndex = 0
-    this.demoBps = this.bpm / 60
-    this.songClock.reset(this.clock.now(), -COUNTDOWN_BEATS, this.demoBps)
-    this.t = -COUNTDOWN_BEATS
+    this.demoBps = this.bps()
+    this.songClock.reset(this.clock.now(), this.demoStart - COUNTDOWN_BEATS, this.demoBps)
+    this.t = this.demoStart - COUNTDOWN_BEATS
     this.demoPlaying = true
     this.lastScoreText = ''
     this.setScore('Playing...')
@@ -475,7 +553,7 @@ export class GameEngine {
 
   /** The current run's log, or the last one after a run ended. */
   getRunLog(): RunLog | null {
-    return this.lap ? this.buildLog(this.lap, false) : this.lastLog
+    return this.laps.length > 0 ? this.buildLog(false) : this.lastLog
   }
 
   private resetNotes(): void {
@@ -496,14 +574,14 @@ export class GameEngine {
     const lit = this.demoPlaying
       ? this.tickDemo()
       : new Set([...this.detected, ...this.keyboard.manual])
-    if (this.lap) this.tickRun(dt)
+    if (this.laps.length > 0) this.tickRun(dt)
 
     this.staff.draw(this.shown, this.t, this.barBeats)
     this.falling.draw(
       this.shown,
       this.t,
       this.keyboard.geom,
-      this.lap !== null || this.demoPlaying
+      this.laps.length > 0 || this.demoPlaying
     )
     this.keyboard.setActive(lit)
 
@@ -520,10 +598,12 @@ export class GameEngine {
       const when = this.songClock.timeOf(n.s)
       if (when >= now + LOOKAHEAD_SECONDS) break
       this.demoNextIndex++
+      // A note that runs past the loop's end stops there.
+      const endBeat = Math.min(n.s + n.d, this.demoEnd)
       try {
         this.clock.triggerAttackRelease(
           midiToFrequency(n.m),
-          Math.max(n.d / this.demoBps, 0.12),
+          Math.max((endBeat - n.s) / this.demoBps, 0.12),
           Math.max(when, now),
           0.75
         )
@@ -539,20 +619,29 @@ export class GameEngine {
       if (this.t >= n.s && this.t < n.s + n.d) active.add(n.m)
       if (this.t < n.s + n.d) done = false
     }
+    if (this.loop !== null) done = this.t >= this.demoEnd
     if (done) this.stopDemo('Finished')
     return active
   }
 
-  /** Per-frame work for a run: display position, clock-based finalizing and the run's end. */
+  /** Per-frame work for a run: display position, lap timing, finalizing and the run's end. */
   private tickRun(dt: number): void {
-    const lap = this.lap
-    if (!lap) return
+    const first = this.current()
+    if (!first) return
     const now = this.clock.now()
-    if (lap.mode === 'wait') this.stepWaitDisplay(lap, dt)
-    else this.t = this.songClock.beatAt(now)
-    if (this.accompanying) this.accompaniment.tick(now, this.songClock, this.songEnd)
+    if (first.mode === 'wait') this.stepWaitDisplay(first, dt)
+    else this.createDueLaps(now)
+    if (!this.current()) return
     // With the microphone off, the clock is the only source of finalized time.
-    if (!this.inputActive) this.record(lap.judge.advance(now))
+    if (!this.inputActive) {
+      this.lastProgress = now
+      for (const lap of [...this.laps]) this.record(lap, lap.judge.advance(now))
+    }
+    this.advanceRun()
+    const lap = this.current()
+    if (this.accompanying && lap && lap.mode === 'timed') {
+      this.accompaniment.tick(now, lap.clock, lap.endBeat)
+    }
     for (const [id, until] of this.provisionalUntil) {
       if (now >= until) this.clearProvisional(id)
     }
@@ -570,9 +659,9 @@ export class GameEngine {
 
   /** Copies judge states to the notes, updates the score and ends the run when it is over. */
   private settle(): void {
-    const lap = this.lap
+    const lap = this.current()
     if (!lap) return
-    if (lap.mode !== 'wait') this.t = this.songClock.beatAt(this.clock.now())
+    if (lap.mode !== 'wait') this.t = lap.clock.beatAt(this.clock.now())
     for (const n of lap.notes) {
       n.state = lap.judge.stateOf(n.id)
       if (n.state !== 0 && n.provisional) this.clearProvisional(n.id)
@@ -580,13 +669,14 @@ export class GameEngine {
     this.publishExpected()
     const extra = lap.entries.filter((e) => e.verdict === 'extra').length
     const tail = extra > 0 ? ` · ${extra} extra` : ''
+    const hits = lap.notes.filter((n) => n.state === 1).length
     if (this.t >= 0) {
-      const hits = lap.notes.filter((n) => n.state === 1).length
-      this.setScore(`Hit ${hits} / ${lap.notes.length}${tail}`)
+      const pass = this.loop ? `Pass ${lap.index + 1}: ` : ''
+      this.setScore(`${pass}Hit ${hits} / ${lap.totalNotes}${tail}`)
     }
-    if (lap.judge.done && (lap.mode === 'wait' || this.t >= lap.endBeat)) {
-      const total = lap.notes.length
-      const hits = lap.notes.filter((n) => n.state === 1).length
+    // A loop repeats until it is stopped, so only a run without one ends by itself.
+    if (this.loop === null && lap.judge.done && (lap.mode === 'wait' || this.t >= lap.endBeat)) {
+      const total = lap.totalNotes
       const pct = total ? Math.round((100 * hits) / total) : 0
       this.setScore(`Done! ${hits} / ${total} notes (${pct}%)${tail}`)
       this.endRun(true)
@@ -595,8 +685,23 @@ export class GameEngine {
 
   /** The song position for an event at `time`. In Wait mode, the start beat of the group being waited for. */
   private positionAt(lap: Lap, time: number): number {
-    if (lap.mode !== 'wait') return this.songClock.beatAt(time)
+    if (lap.mode !== 'wait') return lap.clock.beatAt(time)
     return waitTarget(lap) ?? this.t
+  }
+
+  /** The newest lap: the one shown and the one that makes sound. */
+  private current(): Lap | null {
+    return this.laps[this.laps.length - 1] ?? null
+  }
+
+  /** The newest lap whose window has opened at `time`. Null when none has. */
+  private routeLap(time: number): Lap | null {
+    for (let i = this.laps.length - 1; i >= 0; i--) {
+      const lap = this.laps[i]
+      if (!lap) continue
+      if (time >= lap.openTime - lap.earlyS) return lap
+    }
+    return null
   }
 
   /** A provisional event only highlights the note it may be. It never scores. */
@@ -609,14 +714,15 @@ export class GameEngine {
         lap.notes.find(
           (n) =>
             n.state === 0 &&
+            n.scored &&
             n.m === event.midi &&
             Math.abs(n.s - target) <= GROUP_EPSILON_BEATS
         ) ?? null
     } else {
       let best = Infinity
       for (const n of lap.notes) {
-        if (n.state !== 0 || n.m !== event.midi) continue
-        const gap = Math.abs(event.time - this.songClock.timeOf(n.s))
+        if (n.state !== 0 || !n.scored || n.m !== event.midi) continue
+        const gap = Math.abs(event.time - lap.clock.timeOf(n.s))
         if (gap <= PROVISIONAL_WINDOW_S + 1e-9 && gap < best) {
           best = gap
           pick = n
@@ -634,16 +740,211 @@ export class GameEngine {
     if (n) n.provisional = false
   }
 
-  private record(entries: VerdictEntry[]): void {
-    if (this.lap && entries.length) this.lap.entries.push(...entries)
+  private record(lap: Lap, entries: VerdictEntry[]): void {
+    if (entries.length === 0) return
+    lap.entries.push(...entries)
+    this.runEntries.push(...entries)
   }
 
+  /**
+   * Creates the laps that are due, finishes the older laps that are complete,
+   * and starts the next Wait lap. Runs after every event and every frame.
+   */
+  private advanceRun(): void {
+    const until = this.lastProgress ?? -Infinity
+    // An older lap is finished when its judge has settled, detection has passed its
+    // end plus the window, and a newer lap exists. Oldest first.
+    while (this.laps.length > 1) {
+      const oldest = this.laps[0]
+      if (!oldest || !oldest.judge.done || oldest.endTime === null) break
+      if (until <= oldest.endTime + HIT_WINDOW_S) break
+      this.finishLap(oldest)
+    }
+    // A Wait lap is finished at once, and the next one starts before the call returns.
+    const lap = this.current()
+    if (lap && lap.mode === 'wait' && lap.judge.done && this.loop) {
+      this.finishLap(lap)
+      this.startWaitLap(lap.index + 1, lap.lastEventTime + REPEAT_GUARD_S)
+    }
+  }
+
+  /** Creates every timed lap whose end has been reached, from that exact time. */
+  private createDueLaps(now: number): void {
+    const range = this.loop
+    const song = this.song
+    if (!range || !song) return
+    let lap = this.current()
+    if (!lap || lap.mode !== 'timed') return
+    let created = 0
+    while (lap.endTime !== null && now >= lap.endTime) {
+      if (created >= MAX_LAPS_PER_FRAME) {
+        this.abortRun('Practice stopped after a long pause. Press Play to start again.')
+        return
+      }
+      const next = this.createTimedLap(lap.index + 1, lap.endTime, range.startBeat, range.endBeat, lap, song)
+      if (!next) return
+      created++
+      this.addLap(next)
+      lap = next
+    }
+  }
+
+  private startWaitLap(index: number, openTime: number): void {
+    const range = this.loop
+    const song = this.song
+    if (!range || !song) return
+    const lap = this.createWaitLap(index, openTime, range.startBeat, range.endBeat, song)
+    if (!lap) return
+    this.addLap(lap)
+    this.t = lap.firstBeat - 1
+  }
+
+  private addLap(lap: Lap): void {
+    this.laps.push(lap)
+    this.runLapCount++
+    this.runTotal += lap.totalNotes
+    this.setDisplayed(lap)
+    // Accompaniment follows the newest lap's notes and clock.
+    if (this.accompanying) this.resetAccompaniment(lap)
+  }
+
+  /** A finished lap no longer takes events. Its quality sets the speed of the next lap that starts. */
+  private finishLap(lap: Lap): void {
+    this.laps = this.laps.filter((l) => l !== lap)
+    if (!this.ramp) return
+    const quality = lapQuality(lap.entries, lap.totalNotes)
+    const next = this.ramp.finishLap(quality, this.percent)
+    if (next !== null) {
+      this.percent = next
+      this.bpm = (this.originalBpm * next) / 100
+    }
+  }
+
+  /** Shows a lap: its notes are the ones drawn and the ones that can be scored. */
+  private setDisplayed(lap: Lap): void {
+    for (const n of this.notes) n.provisional = false
+    this.provisionalUntil.clear()
+    this.notes = lap.notes
+    this.refreshShown()
+    this.lastScoreText = ''
+  }
+
+  /** Builds a timed lap. Its count-in starts at `time`, and its clock keeps the song's own beats. */
+  private createTimedLap(
+    index: number,
+    time: number,
+    startBeat: number,
+    endBeat: number,
+    prev: Lap | null,
+    song: Song
+  ): Lap | null {
+    const { notes, others, judged } = this.lapNotes(song, startBeat, endBeat)
+    const first = judged[0]
+    if (!first) return null
+    const clock = new SongClock()
+    clock.reset(time, startBeat - COUNTDOWN_BEATS, this.bps())
+    const judgedNotes: JudgedNote[] = judged.map((n) => ({
+      id: n.id,
+      midi: n.m,
+      startBeat: n.s,
+      expectedTime: clock.timeOf(n.s),
+    }))
+    const firstTime = clock.timeOf(first.s)
+    const lastTime = clock.timeOf(judged[judged.length - 1]?.s ?? first.s)
+    let openTime = firstTime - HIT_WINDOW_S
+    // A short count-in would let this lap's window reach back into the last one, so split the gap.
+    if (prev && COUNTDOWN_BEATS / this.bps() < MIN_COUNT_IN_S) {
+      openTime = (prev.lastExpected + firstTime) / 2
+    }
+    return {
+      index,
+      mode: 'timed',
+      notes,
+      others,
+      judge: new TimedJudge(judgedNotes, index),
+      clock,
+      firstBeat: first.s,
+      startBeat,
+      endBeat,
+      openTime,
+      earlyS: 0,
+      endTime: clock.timeOf(endBeat),
+      lastExpected: lastTime,
+      lastEventTime: -Infinity,
+      heard: false,
+      totalNotes: judged.length,
+      entries: [],
+    }
+  }
+
+  /** Builds a Wait lap. It has no count-in, and its clock is not used. */
+  private createWaitLap(
+    index: number,
+    openTime: number,
+    startBeat: number,
+    endBeat: number,
+    song: Song
+  ): Lap | null {
+    const { notes, others, judged } = this.lapNotes(song, startBeat, endBeat)
+    const first = judged[0]
+    if (!first) return null
+    const judgedNotes: JudgedNote[] = judged.map((n) => ({
+      id: n.id,
+      midi: n.m,
+      startBeat: n.s,
+      expectedTime: 0, // ignored in Wait mode
+    }))
+    return {
+      index,
+      mode: 'wait',
+      notes,
+      others,
+      judge: new WaitJudge(judgedNotes, index),
+      clock: new SongClock(),
+      firstBeat: first.s,
+      startBeat,
+      endBeat,
+      openTime,
+      // The first Wait lap takes a strike just before it starts; later ones wait for their window,
+      // so a double detection of the completing strike cannot count.
+      earlyS: index === 0 ? WAIT_EARLY_S : 0,
+      endTime: null,
+      lastExpected: 0,
+      lastEventTime: -Infinity,
+      heard: false,
+      totalNotes: judged.length,
+      entries: [],
+    }
+  }
+
+  /**
+   * The notes of one lap: every note is drawn, and only the selected ones that start
+   * inside the loop are judged. Each lap gets its own copies, so its states stay apart.
+   */
+  private lapNotes(
+    song: Song,
+    startBeat: number,
+    endBeat: number
+  ): { notes: GameNote[]; others: GameNote[]; judged: GameNote[] } {
+    const notes = buildGameNotes(song, this.practice)
+    if (this.loop !== null) {
+      for (const n of notes) {
+        if (!inLoop(n.s, { startBeat, endBeat })) n.scored = false
+      }
+    }
+    return {
+      notes,
+      others: notes.filter((n) => !n.scored),
+      judged: notes.filter((n) => n.scored),
+    }
+  }
+
+  /** The current run's log, shared by its laps. */
   private endRun(completed: boolean): void {
     this.stopAccompaniment()
-    const lap = this.lap
-    if (!lap) return
-    this.lastLog = this.buildLog(lap, completed)
-    this.lap = null
+    if (this.laps.length === 0) return
+    this.lastLog = this.buildLog(completed)
+    this.laps = []
     this.lastProgress = null
     this.provisionalUntil.clear()
     for (const n of this.notes) n.provisional = false
@@ -658,29 +959,39 @@ export class GameEngine {
     this.emit()
   }
 
-  private buildLog(lap: Lap, completed: boolean): RunLog {
+  private buildLog(completed: boolean): RunLog {
     return {
-      mode: lap.mode,
-      entries: [...lap.entries],
-      totalNotes: lap.notes.length,
-      laps: lap.index + 1,
-      timingReliable: lap.timingReliable,
+      mode: this.runMode,
+      entries: [...this.runEntries],
+      totalNotes: this.runTotal,
+      laps: this.runLapCount,
+      timingReliable: this.runTimingReliable,
       completed,
     }
   }
 
-  /** Recomputes what is drawn and what sounds as accompaniment, after the notes or the settings change. */
-  private refreshShown(): void {
-    this.shown = this.otherNotes === 'hide' ? this.notes.filter((n) => n.scored) : this.notes
-    this.others = this.notes.filter((n) => !n.scored)
-    this.songEnd = this.notes.reduce((a, n) => Math.max(a, n.s + n.d), 0)
+  /** The tempo in beats per second. */
+  private bps(): number {
+    return this.bpm / 60
   }
 
-  /** Plays the unscored notes from the current beat. Timed mode only, and only when the sound is ready. */
+  /** Recomputes what is drawn, after the notes or the settings change. */
+  private refreshShown(): void {
+    this.shown = this.otherNotes === 'hide' ? this.notes.filter((n) => n.scored) : this.notes
+  }
+
+  /** Plays the newest lap's other notes from the current beat. Timed mode only, and only when the sound is ready. */
   private startAccompaniment(): void {
-    if (!this.lap || this.lap.mode !== 'timed' || !this.clock.isReady()) return
-    this.accompaniment.reset(this.others, this.songClock.beatAt(this.clock.now()))
+    const lap = this.current()
+    if (!lap || lap.mode !== 'timed' || !this.clock.isReady()) return
+    this.resetAccompaniment(lap)
     this.accompanying = true
+  }
+
+  /** Starts the accompaniment of a lap at its start, or at the current beat if that is later. */
+  private resetAccompaniment(lap: Lap): void {
+    const now = this.clock.now()
+    this.accompaniment.reset(lap.others, Math.max(lap.clock.beatAt(now), lap.startBeat))
   }
 
   private stopAccompaniment(): void {
@@ -701,13 +1012,30 @@ export class GameEngine {
     }
   }
 
+  /** The previous lap, still unfinished, when a newer one is shown. */
+  private previousLap(): Lap | null {
+    return this.laps.length >= 2 ? (this.laps[this.laps.length - 2] ?? null) : null
+  }
+
   private offsetSeconds(): number {
     return (this.inputOffsetMs ?? 0) / 1000
   }
 
-  /** Sends the pitches expected now, but only when the list changed. */
+  /**
+   * Sends the pitches expected now, but only when the list changed. In the last
+   * window of the previous lap, its pitches are expected too.
+   */
   private publishExpected(): void {
-    const next = this.lap ? this.lap.judge.expectedMidis(this.clock.now()) : []
+    const now = this.clock.now()
+    const lap = this.current()
+    let next: number[] = []
+    if (lap) {
+      next = lap.judge.expectedMidis(now)
+      const prev = this.previousLap()
+      if (prev && prev.endTime !== null && now >= prev.endTime - HIT_WINDOW_S) {
+        next = [...new Set([...next, ...prev.judge.expectedMidis(now)])].sort((a, b) => a - b)
+      }
+    }
     if (sameList(next, this.expected)) return
     this.expected = next
     for (const cb of this.expectedSubs) {
@@ -739,9 +1067,10 @@ export class GameEngine {
   getStatus(): EngineStatus {
     return {
       demoPlaying: this.demoPlaying,
-      playRunning: this.lap !== null,
+      playRunning: this.laps.length > 0,
       scoreText: this.lastScoreText,
       diagnostics: this.diagnostics,
+      lap: this.current()?.index ?? 0,
     }
   }
 }
@@ -751,14 +1080,24 @@ function waitTarget(lap: Lap): number | null {
   return lap.judge instanceof WaitJudge ? lap.judge.targetBeat : null
 }
 
-function cmpId(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
 function samePractice(a: PracticeSelection, b: PracticeSelection): boolean {
   if (a.kind === 'all') return b.kind === 'all'
   if (a.kind === 'hand') return b.kind === 'hand' && b.hand === a.hand
   return b.kind === 'part' && b.index === a.index
+}
+
+function sameRange(a: LoopRange | null, b: LoopRange | null): boolean {
+  if (a === null || b === null) return a === b
+  return a.startBeat === b.startBeat && a.endBeat === b.endBeat
+}
+
+function sameRamp(a: LoopRamp | null, b: LoopRamp | null): boolean {
+  if (a === null || b === null) return a === b
+  return a.cleanLaps === b.cleanLaps && a.stepPercent === b.stepPercent && a.maxPercent === b.maxPercent
+}
+
+function cmpId(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 function sameList(a: readonly number[], b: readonly number[]): boolean {
