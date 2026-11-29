@@ -40,6 +40,8 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
     preloads = 0
     startError: Error | null = null
     startGate: Promise<void> | null = null
+    /** Start-up that is interrupted and cancelled, in either order (spec C-02). */
+    startScript: 'interrupt-then-abort' | 'abort-then-interrupt' | null = null
     startedWith: unknown = undefined
     expectedCalls: number[][] = []
     diag: Partial<Diagnostics> = {}
@@ -79,6 +81,16 @@ vi.mock('../../src/audio/basic-pitch-detector', () => {
       this.starts++
       this.startedWith = ctx
       if (this.startError) return Promise.reject(this.startError)
+      const aborted = () => new DOMException('Start was cancelled.', 'AbortError')
+      const reason = 'Audio was interrupted. Press Play to start again.'
+      if (this.startScript === 'interrupt-then-abort') {
+        this.emitInterrupted(reason)
+        return Promise.reject(aborted())
+      }
+      if (this.startScript === 'abort-then-interrupt') {
+        setTimeout(() => this.emitInterrupted(reason), 0)
+        return Promise.reject(aborted())
+      }
       return this.startGate ?? Promise.resolve()
     }
     stop(): void {
@@ -232,6 +244,19 @@ describe('detector lifecycle in the view', () => {
     detector().startError = new DOMException('Start was cancelled.', 'AbortError')
     await press('Play')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+    expect(screen.queryByText(/Microphone unavailable/)).toBeNull()
+  })
+
+  it.each([
+    ['before', 'interrupt-then-abort'],
+    ['after', 'abort-then-interrupt'],
+  ] as const)('shows the interruption when it comes %s the cancelled start', async (_when, script) => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.detectors).toHaveLength(1))
+    detector().startScript = script
+    await press('Play')
+    expect(await screen.findByText('Audio was interrupted. Press Play to start again.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy()
     expect(screen.queryByText(/Microphone unavailable/)).toBeNull()
   })
 
