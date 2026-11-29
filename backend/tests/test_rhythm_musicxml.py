@@ -142,3 +142,44 @@ def test_prints_accidentals_only_when_needed():
     assert printed["c"] is None  # a tied continuation never shows an accidental
     assert printed["d"] == "natural"  # F natural in G major
     assert printed["e"] is None
+
+
+def test_rests_carry_tuplet_marks():
+    # Triplet beat 0 starts with a rest; triplet beat 3 ends with one.
+    rest_start = _rest(0, 8, "eighth")
+    rest_start.triplet, rest_start.tuplet_start = True, True
+    rest_middle = _rest(8, 8, "eighth")
+    rest_middle.triplet = True
+    rest_end = _rest(16, 8, "eighth")
+    rest_end.triplet, rest_end.tuplet_stop = True, True
+    note = _note(24, 24, "quarter", _pitch("n0", 60))
+    last_quarter = _rest(48, 24, "quarter")
+    note_start = _note(72, 8, "eighth", _pitch("n1", 62), triplet=True)
+    note_start.tuplet_start = True
+    rest_tail = _rest(80, 8, "eighth")
+    rest_tail.triplet = True
+    rest_tail_end = _rest(88, 8, "eighth")
+    rest_tail_end.triplet, rest_tail_end.tuplet_stop = True, True
+    line = VoiceLine(
+        "right",
+        1,
+        [
+            rest_start,
+            rest_middle,
+            rest_end,
+            note,
+            last_quarter,
+            note_start,
+            rest_tail,
+            rest_tail_end,
+        ],
+    )
+    root = _parse(_draft([line]))
+
+    notes = root.findall("part/measure/note")
+    marked = [n for n in notes if n.find("notations/tuplet") is not None]
+    types = [t.get("type") for n in marked for t in n.findall("notations/tuplet")]
+    assert types == ["start", "stop", "start", "stop"]
+    for n in marked:
+        assert n.find("notations") is n[-1]
+    assert marked[0].get("id") == "r1v1i0" and marked[1].get("id") == "r1v1i2"

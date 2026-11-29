@@ -148,6 +148,7 @@ def _rest(
         if symbol.triplet:
             _time_modification(note)
     ET.SubElement(note, "staff").text = str(staff)
+    _notations(note, [], _tuplet_marks(symbol, True))
     return rest_index + 1
 
 
@@ -190,19 +191,29 @@ def _write_pitch(
             ET.SubElement(note, "beam", number=str(level)).text = value
 
     tied = [kind for kind, on in (("stop", pitch.tie_stop), ("start", pitch.tie_start)) if on]
-    tuplets = []
+    _notations(note, tied, _tuplet_marks(symbol, first))
+
+
+def _tuplet_marks(symbol: Symbol, first: bool) -> list[tuple[str, str | None]]:
+    """Tuplet start and stop marks; a chord's extra pitches carry none."""
+    marks: list[tuple[str, str | None]] = []
     if first and symbol.tuplet_start:
-        tuplets.append(("start", "yes"))
+        marks.append(("start", "yes"))
     if first and symbol.tuplet_stop:
-        tuplets.append(("stop", None))
-    if tied or tuplets:
-        notations = ET.SubElement(note, "notations")
-        for kind in tied:
-            ET.SubElement(notations, "tied", type=kind)
-        for kind, bracket in tuplets:
-            tuplet = ET.SubElement(notations, "tuplet", type=kind)
-            if bracket:
-                tuplet.set("bracket", bracket)
+        marks.append(("stop", None))
+    return marks
+
+
+def _notations(note: ET.Element, tied: list[str], tuplets: list[tuple[str, str | None]]) -> None:
+    if not tied and not tuplets:
+        return
+    notations = ET.SubElement(note, "notations")
+    for kind in tied:
+        ET.SubElement(notations, "tied", type=kind)
+    for kind, bracket in tuplets:
+        tuplet = ET.SubElement(notations, "tuplet", type=kind)
+        if bracket:
+            tuplet.set("bracket", bracket)
 
 
 def _time_modification(note: ET.Element) -> None:
