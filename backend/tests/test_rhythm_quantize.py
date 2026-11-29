@@ -1,7 +1,7 @@
 import pytest
 
 from backend.app.rhythm import grid, quantize
-from backend.app.rhythm.types import BeatTrack, Corrections, PerfNote
+from backend.app.rhythm.types import BeatTrack, Corrections, Meter, PerfNote
 from backend.tests.rhythm_helpers import perform
 
 
@@ -58,3 +58,77 @@ def test_duplicate_notes_on_one_tick_are_counted():
     assert len(result.notes) == 1
     assert result.dropped_duplicates == 1
     assert result.notes[0].release == 96
+
+
+@pytest.mark.parametrize("bpm", [60, 90, 120])
+def test_triplets_survive_jitter(bpm):
+    # Three equal notes per beat for 24 beats, with +/-15 ms timing changes.
+    count = 3 * 24
+    score = [(1 + k / 3, 1 / 3, 60 + k % 7) for k in range(count)]
+    notes = perform(score, bpm, jitter=0.015, seed=bpm)
+    built = grid.build_grid(_grid_for(bpm, 80), notes, Corrections())
+
+    quantized = quantize.quantize(notes, built, "auto")
+
+    assert [n.start for n in quantized.notes] == [24 + 8 * k for k in range(count)]
+    assert quantized.triplet_beats == frozenset(range(1, 25))
+
+
+def test_auto_grid_chooses_each_beat():
+    # Beats 1-2 are sixteenths, 3-4 are triplets, and beat 5 is a dotted eighth and sixteenth.
+    straight = [(1 + k / 4, 1 / 4, 60) for k in range(8)]
+    triplets = [(3 + k / 3, 1 / 3, 62) for k in range(6)]
+    dotted = [(5.0, 0.75, 64), (5.75, 0.25, 65)]
+    notes = perform(straight + triplets + dotted, 90, jitter=0.01, seed=7)
+    built = grid.build_grid(_grid_for(90, 40), notes, Corrections())
+
+    quantized = quantize.quantize(notes, built, "auto")
+
+    starts = [n.start for n in quantized.notes]
+    expected = [24 + 6 * k for k in range(8)] + [72 + 8 * k for k in range(6)] + [120, 138]
+    assert starts == sorted(expected)
+    assert quantized.triplet_beats == frozenset({3, 4})
+
+
+@pytest.mark.parametrize(
+    ("mode", "score", "expected", "triplet_beats"),
+    [
+        # Straight mode never makes triplets, even for sixteenths.
+        (
+            "straight",
+            [(1 + k / 4, 1 / 4, 60) for k in range(8)],
+            [24 + 6 * k for k in range(8)],
+            set(),
+        ),
+        # Triplet mode writes triplets when they are played.
+        (
+            "triplet",
+            [(1 + k / 3, 1 / 3, 60) for k in range(6)],
+            [24 + 8 * k for k in range(6)],
+            {1, 2},
+        ),
+        # A triplet-mode beat with only quarter notes stays straight.
+        ("triplet", [(1 + k, 1, 60) for k in range(4)], [24, 48, 72, 96], set()),
+    ],
+)
+def test_grid_modes(mode, score, expected, triplet_beats):
+    notes = perform(score, 120, jitter=0.01, seed=3)
+    built = grid.build_grid(_grid_for(120, 16), notes, Corrections())
+
+    quantized = quantize.quantize(notes, built, mode)
+
+    assert [n.start for n in quantized.notes] == expected
+    assert set(quantized.triplet_beats) == triplet_beats
+
+
+def test_compound_meter_ignores_the_grid_setting():
+    # Six eighths in 6/8 on a dotted-quarter beat; the straight and triplet settings do not apply.
+    score = [(1 + k / 3, 1 / 3, 60) for k in range(6)]
+    notes = perform(score, 120, jitter=0.01, seed=5)
+    meter = Meter(6, 8)
+    built = grid.build_grid(_grid_for(120, 16), notes, Corrections(meter=meter))
+
+    for mode in ("auto", "straight", "triplet"):
+        quantized = quantize.quantize(notes, built, mode)
+        assert [n.start for n in quantized.notes] == [36 + 12 * k for k in range(6)]
+        assert quantized.triplet_beats == frozenset()
