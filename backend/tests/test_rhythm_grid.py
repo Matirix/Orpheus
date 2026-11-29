@@ -102,3 +102,31 @@ def test_maps_notes_through_changing_tempo():
     for i in range(1, 30):
         mapped = grid.beat_position(built.times, times[i] + 0.002)
         assert mapped == pytest.approx(i, abs=0.01)
+
+
+def test_downbeats_drive_half_tempo_bar_offset_and_confidence():
+    beats = [i * 0.5 for i in range(16)]
+    # Downbeats on the odd beats: halving the tempo must keep those beats.
+    downbeats = [0.5, 2.5, 4.5]
+    assert grid.scale_tempo(beats, downbeats, 0.5) == beats[1::2]
+    assert grid.find_bar_offset(beats, downbeats, 4) == 1
+
+    # Only 2 of the 4 distances match the common one, so the meter is not confident.
+    scattered = [0.0, 2.0, 4.0, 5.5, 6.5]
+    meter, confident = grid.infer_meter(beats, scattered)
+    assert (meter.numerator, meter.denominator) == (4, 4)
+    assert not confident
+
+
+def test_prepended_beats_keep_the_bar_position():
+    # The track starts at 2.5 s, so five beats are added before the first note at 0 s.
+    beats = [i * 0.5 for i in range(5, 40)]
+    downbeats = [4.0, 6.0, 8.0, 10.0, 12.0]
+    notes = [PerfNote(0, 0.0, 0.1, 60, 80), PerfNote(1, 12.0, 12.1, 60, 80)]
+
+    built = grid.build_grid(_track(beats, downbeats), notes, Corrections())
+
+    assert built.times[0] == pytest.approx(0.0)
+    for downbeat in downbeats:
+        index = round(downbeat / 0.5)
+        assert (index - built.bar_offset) % built.meter.beats_per_bar == 0

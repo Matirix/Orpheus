@@ -212,3 +212,23 @@ def test_release_into_a_triplet_beat_stays_on_the_grid():
     timeline = Timeline(Meter(4, 4), origin=0, pickup=0)
     group = [_note(0, 18, 24)]
     assert notation._written_end(group, 18, 72, timeline, frozenset({1})) == 24
+
+
+def test_gaps_repeats_and_held_notes_are_written_as_played():
+    def right_symbols(notes):
+        score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+        return next(v for v in score.voices if v.hand == "right").symbols
+
+    # A note starting at tick 12 has a rest from 0 to 12 before it.
+    lead = right_symbols([_note(0, 12, 24)])
+    assert (lead[0].start, lead[0].duration, lead[0].pitches) == (0, 12, ())
+
+    # The same pitch twice in a row is two notes, with no tie between them.
+    repeats = [s for s in right_symbols([_note(0, 0, 24), _note(1, 24, 48)]) if s.pitches]
+    assert [(s.start, s.duration) for s in repeats] == [(0, 24), (24, 24)]
+    assert all(not p.tie_start and not p.tie_stop for s in repeats for p in s.pitches)
+
+    # A note held past the next onset in its voice ends at that onset.
+    held = right_symbols([_note(0, 0, 60, midi=62), _note(1, 24, 48, midi=64)])
+    assert (held[0].start, held[0].duration) == (0, 24)
+    assert not held[0].pitches[0].tie_start

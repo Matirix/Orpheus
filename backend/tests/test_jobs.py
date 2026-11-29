@@ -492,9 +492,9 @@ def test_jobs_add_a_draft_score(tmp_path, monkeypatch, kind):
 
     monkeypatch.setattr(jobs, "track_beats", fake_track)
     if kind == "youtube":
-        _seed("draft01")
-        jobs.jobs["draft01"].update(start=1.5, end=9.0)  # as create_job records them
-        work = tmp_path / "draft01"
+        monkeypatch.setattr(jobs, "_start_worker", lambda *args: None)
+        job_id = jobs.create_job("https://youtu.be/abc", "piano", 1.5, 9.0)
+        work = tmp_path / job_id
 
         def fake_download(url, folder):
             audio = folder / "clip.mp3"
@@ -502,8 +502,7 @@ def test_jobs_add_a_draft_score(tmp_path, monkeypatch, kind):
             return audio, "Fake Song"
 
         monkeypatch.setattr(jobs, "download_audio", fake_download)
-        jobs.run_job("draft01", "https://youtu.be/abc", "piano", 1.5, 9.0)
-        job_id = "draft01"
+        jobs.run_job(job_id, "https://youtu.be/abc", "piano", 1.5, 9.0)
     else:
         _seed_upload("draft02")
         job_id = "draft02"

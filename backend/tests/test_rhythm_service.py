@@ -23,8 +23,15 @@ def test_builds_the_same_score_every_time(tmp_path: Path):
 
     assert first.xml == second.xml
     assert first.info == second.info
-    row = first.info["notes"][0]
-    assert row == {"id": "n0", "midi": 60, "bar": 0, "beat": 1.0, "hand": "right"}
+    for i, row in enumerate(first.info["notes"]):
+        position = 1 + i * 0.5  # the note's beat from the start of the song
+        assert row == {
+            "id": f"n{i}",
+            "midi": 60 + (i % 5) * 2,
+            "bar": int(position // 4),
+            "beat": position % 4,
+            "hand": "right",
+        }
     assert first.info["meter"] == {"numerator": 4, "denominator": 4}
     assert first.info["source"] == "beat_this"
 

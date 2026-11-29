@@ -49,11 +49,12 @@ def test_clusters_chords_without_chaining():
 
 def test_duplicate_notes_on_one_tick_are_counted():
     # The same pitch twice in quick succession lands on one tick: one note, one drop.
-    notes = [_note(0, 1.0, 60), _note(1, 1.02, 60)]
+    # The dropped copy lasts until 2.0 s (beat 4, tick 96), so the kept note must too.
+    notes = [_note(0, 1.0, 60), PerfNote(1, 1.02, 2.0, 60, 80)]
     built = grid.build_grid(_grid_for(120, 16), notes, Corrections())
 
     result = quantize.quantize(notes, built, "auto")
 
     assert len(result.notes) == 1
     assert result.dropped_duplicates == 1
-    assert result.notes[0].release >= result.notes[0].start + 6
+    assert result.notes[0].release == 96

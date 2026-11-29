@@ -9,6 +9,7 @@ from backend.app.rhythm.notation import (
     SymbolPitch,
     Timeline,
     VoiceLine,
+    add_beams,
     notate,
 )
 from backend.app.rhythm.types import BeatGrid, Meter, PerfNote, Quantized, ScoreNote
@@ -57,6 +58,20 @@ def _parse(draft: DraftScore) -> ET.Element:
     return ET.fromstring(write_musicxml(draft))
 
 
+def _check_positions(measure: ET.Element, length: int) -> None:
+    """Walk a measure as a reader would: each voice runs to the bar line, then backs up."""
+    position = 0
+    for child in measure:
+        if child.tag == "backup":
+            duration = int(child.findtext("duration"))
+            assert position == duration == length
+            position -= duration
+        elif child.tag == "forward" or (child.tag == "note" and child.find("chord") is None):
+            position += int(child.findtext("duration"))
+        assert position >= 0
+    assert position == length
+
+
 def test_every_measure_is_complete():
     right = VoiceLine(
         "right",
@@ -85,6 +100,7 @@ def test_every_measure_is_complete():
             voice = child.findtext("voice")
             totals[voice] = totals.get(voice, 0) + int(child.findtext("duration"))
         assert all(total == 96 for total in totals.values()), totals
+        _check_positions(measure, 96)
     assert measures[0].find("backup") is not None
     assert measures[0].find("forward") is not None
     assert measures[1].find("forward") is None
@@ -93,7 +109,6 @@ def test_every_measure_is_complete():
 def test_note_elements_are_valid_and_linked():
     triplet_quarter = _note(0, 16, "quarter", _pitch("n0", 60), triplet=True)
     triplet_quarter.tuplet_start = True
-    triplet_quarter.tuplet_stop = True
     triplet_eighth = _note(16, 8, "eighth", _pitch("n1", 62), triplet=True)
     triplet_eighth.tuplet_stop = True
     chord = _note(24, 24, "quarter", _pitch("n2", 64, start=True), _pitch("n3", 67, start=True))
@@ -121,8 +136,9 @@ def test_note_elements_are_valid_and_linked():
     assert first.find("time-modification/actual-notes").text == "3"
     assert first.find("time-modification/normal-notes").text == "2"
     tuplets = first.findall("notations/tuplet")
-    assert [t.get("type") for t in tuplets] == ["start", "stop"]
+    assert [t.get("type") for t in tuplets] == ["start"]
     assert tuplets[0].get("bracket") == "yes"
+    assert [t.get("type") for t in notes[1].findall("notations/tuplet")] == ["stop"]
 
     both = notes[4]
     assert [t.get("type") for t in both.findall("tie")] == ["stop", "start"]
@@ -217,3 +233,68 @@ def test_a_silent_hand_gets_measure_rests(hand, silent_staff):
         assert len(silent) == 1
         assert silent[0].find("rest").get("measure") == "yes"
         assert silent[0].findtext("duration") == "96"
+
+
+def test_a_pickup_is_implicit_and_numbered_zero():
+    timeline = Timeline(Meter(4, 4), origin=0, pickup=24)
+    right = VoiceLine(
+        "right", 1, [_note(0, 24, "quarter", _pitch("p", 60)), _rest(24, 96, "whole", measure=True)]
+    )
+    left = VoiceLine(
+        "left", 1, [_rest(0, 24, "quarter", measure=True), _rest(24, 96, "whole", measure=True)]
+    )
+    draft = DraftScore(timeline=timeline, voices=[right, left], bars=2, fifths=0, bpm=100, notes=[])
+    measures = _parse(draft).findall("part/measure")
+
+    assert measures[0].get("number") == "0"
+    assert measures[0].get("implicit") == "yes"
+    assert measures[1].get("number") == "1"
+    assert measures[1].get("implicit") is None
+    _check_positions(measures[0], 24)
+    _check_positions(measures[1], 96)
+
+
+def test_beams_are_written_on_the_first_pitch_only():
+    timeline = Timeline(Meter(4, 4), origin=0, pickup=0)
+    chord = Symbol(0, 6, (_pitch("a", 60), _pitch("b", 64)), "16th", 0, False)
+    single = Symbol(6, 6, (_pitch("c", 67),), "16th", 0, False)
+    add_beams([chord, single], timeline)
+    root = _parse(_draft([VoiceLine("right", 1, [chord, single])]))
+
+    notes = {n.get("id"): n for n in root.findall("part/measure/note")}
+    assert [(b.get("number"), b.text) for b in notes["a"].findall("beam")] == [
+        ("1", "begin"),
+        ("2", "begin"),
+    ]
+    assert notes["b"].find("beam") is None
+    assert [(b.get("number"), b.text) for b in notes["c"].findall("beam")] == [
+        ("1", "end"),
+        ("2", "end"),
+    ]
+
+
+def test_accidentals_follow_time_and_ties_keep_the_saved_one():
+    # Voice 2 has the first C# in the bar, so only that note prints a sharp.
+    early_voice_two = VoiceLine("right", 2, [_note(0, 24, "quarter", _pitch("b", 61))])
+    later_voice_one = VoiceLine("right", 1, [_note(24, 24, "quarter", _pitch("a", 61))])
+    root = _parse(_draft([later_voice_one, early_voice_two]))
+    printed = {n.get("id"): n.findtext("accidental") for n in root.findall("part/measure/note")}
+    assert printed["b"] == "sharp"
+    assert printed["a"] is None
+
+    # A bar starts with a tied C#, which does not print. The new C# after it still does.
+    tied = _note(0, 24, "quarter", _pitch("t", 61, stop=True))
+    fresh = _note(24, 24, "quarter", _pitch("f", 61))
+    root = _parse(_draft([VoiceLine("right", 1, [tied, fresh])]))
+    printed = {n.get("id"): n.findtext("accidental") for n in root.findall("part/measure/note")}
+    assert printed["t"] is None
+    assert printed["f"] == "sharp"
+
+
+def test_one_triplet_can_start_and_stop_a_beat():
+    triplet = Symbol(
+        0, 16, (_pitch("n0", 60),), "quarter", 0, True, tuplet_start=True, tuplet_stop=True
+    )
+    root = _parse(_draft([VoiceLine("right", 1, [triplet])]))
+    tuplets = root.find("part/measure/note/notations")
+    assert [t.get("type") for t in tuplets.findall("tuplet")] == ["start", "stop"]
