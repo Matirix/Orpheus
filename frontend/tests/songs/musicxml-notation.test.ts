@@ -442,14 +442,11 @@ describe('musicxml notation', () => {
     for (const [name, xml, message] of rejected) {
       expect(() => parseMusicXML(xml), name).toThrow(message)
     }
-  })
-
-  it('accepts an entity name that appears only in a comment', () => {
-    const xml = score([
+    // An entity name that appears only in a comment is accepted.
+    const commented = score([
       measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 4)),
     ]).replace('<score-partwise', '<!-- <!ENTITY x "y"> -->\n<score-partwise')
-
-    expect(parseChecked(xml).parts[0]?.notes.length).toBe(1)
+    expect(parseChecked(commented).parts[0]?.notes.length).toBe(1)
   })
 
   it('plays the first and second endings in order', () => {
