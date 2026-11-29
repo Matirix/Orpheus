@@ -374,9 +374,11 @@ input[type='url']:disabled {
 .white.on {
   background: var(--felt);
   border-color: #7d2020;
+  transition: none;
 }
 
 .black.on {
   background: var(--felt);
   border-color: #d24b4b;
+  transition: none;
 }

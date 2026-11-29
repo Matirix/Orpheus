@@ -1,0 +1,271 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { GameEngine, type GameNote, type RunLog } from '../../src/game/engine'
+import type { DetectionProgress, NoteOnEvent } from '../../src/audio/events'
+import type { Diagnostics } from '../../src/audio/detector'
+import { EMPTY_DIAGNOSTICS } from '../../src/audio/detector'
+import { testSong } from '../helpers/song'
+import { FakeClock, makeDriver } from './fakes'
+
+type Notes = { midi: number; startBeat: number; beats: number }[]
+
+/** 120 BPM: beat b is played at audio time 1 + b / 2 after the count-in starts at 0. */
+function setup(notes: Notes, mode: 'timed' | 'wait' = 'timed') {
+  const clock = new FakeClock()
+  const driver = makeDriver(clock)
+  const engine = new GameEngine({
+    clock,
+    requestFrame: driver.requestFrame,
+    cancelFrame: driver.cancelFrame,
+  })
+  engine.setSong(testSong(notes))
+  engine.setMode(mode)
+  const keyboard = document.createElement('div')
+  const falling = document.createElement('canvas')
+  const staff = document.createElement('canvas')
+  vi.spyOn(falling, 'getContext').mockReturnValue(null)
+  vi.spyOn(staff, 'getContext').mockReturnValue(null)
+  engine.mount(keyboard, falling, staff, 1200)
+  return { clock, driver, engine, keyboard }
+}
+
+function mic(midi: number, time: number, confidence = 0.9): NoteOnEvent {
+  return { midi, time, confidence, source: 'mic', provisional: false }
+}
+
+function progress(finalizedUntil: number, gap: DetectionProgress['gap'] = null): DetectionProgress {
+  return { finalizedUntil, gap }
+}
+
+/** The engine's notes. Tests read them only to check the visual flags. */
+function notesOf(engine: GameEngine): GameNote[] {
+  return (engine as unknown as { notes: GameNote[] }).notes
+}
+
+function lastLogOf(engine: GameEngine): RunLog | null {
+  return engine.getRunLog()
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('song time and arrival', () => {
+  it('does not lose song time during a frame stall', () => {
+    // beat 2 is expected at 2.0 s; the second note is pressed after a 2-second stall
+    const { clock, driver, engine } = setup([
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 62, startBeat: 2, beats: 1 },
+    ])
+    engine.setInputActive(true)
+    engine.startPlay()
+    driver.step(16)
+    driver.step(2000)
+    expect(clock.now()).toBeCloseTo(2.016, 3)
+    engine.handleEvent(mic(62, 2.0))
+    expect(engine.getStatus().scoreText).toBe('Hit 1 / 2')
+  })
+
+  it('scores by played time, not arrival time', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 3 // the event arrives two seconds after the note was played
+    engine.handleEvent(mic(60, 1.0))
+    expect(engine.getStatus().scoreText).toBe('Done! 1 / 1 notes (100%)')
+    expect(lastLogOf(engine)?.entries[0]?.verdict).toBe('hit')
+  })
+
+  it('scores repeated notes without a release', () => {
+    const { clock, driver, engine } = setup([
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 60, startBeat: 1, beats: 1 },
+    ])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1.0
+    engine.handleEvent(mic(60, 1.0))
+    clock.time = 1.5
+    engine.handleEvent(mic(60, 1.5))
+    driver.step(1500) // the song ends at beat 2, which is 3.0 s
+    expect(engine.getStatus().playRunning).toBe(false)
+    expect(lastLogOf(engine)?.entries.map((e) => e.verdict)).toEqual(['hit', 'hit'])
+  })
+
+  it('waits for detection before marking a miss', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 5 // the clock is far past the window, but detection has not caught up
+    engine.handleProgress(progress(1.2))
+    expect(engine.getStatus().playRunning).toBe(true)
+    expect(lastLogOf(engine)?.entries).toEqual([])
+    engine.handleProgress(progress(1.31))
+    expect(engine.getStatus().playRunning).toBe(false)
+    expect(lastLogOf(engine)?.entries.map((e) => e.verdict)).toEqual(['missed'])
+  })
+
+  it('does not blame the player for skipped audio', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1.5
+    // the gap and the progress that finalizes the note arrive together
+    engine.handleProgress(progress(1.35, { from: 0.9, to: 1.25 }))
+    expect(lastLogOf(engine)?.entries.map((e) => e.verdict)).toEqual(['unknown'])
+    expect(engine.getStatus().scoreText).toBe('Done! 0 / 1 notes (0%)')
+  })
+
+  it('applies the input offset consistently', () => {
+    const { engine } = setup([
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 62, startBeat: 1, beats: 1 },
+    ])
+    engine.setInputActive(true)
+    engine.setInputOffset(100)
+    engine.startPlay()
+    // mic strikes are 100 ms later than the sound that reached the detector
+    engine.handleEvent(mic(60, 1.1))
+    // keyboard presses are not corrected
+    engine.handleEvent({ midi: 62, time: 1.5, confidence: 1, source: 'keyboard', provisional: false })
+    expect(lastLogOf(engine)?.entries.map((e) => e.offsetMs)).toEqual([0, 0])
+    expect(lastLogOf(engine)?.timingReliable).toBe(true)
+  })
+
+  it('reports timing as reliable only after calibration in Timed mode', () => {
+    const { engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputOffset(0)
+    engine.startPlay()
+    engine.stopPlay()
+    expect(lastLogOf(engine)?.timingReliable).toBe(true)
+  })
+})
+
+describe('provisional and detected notes', () => {
+  it('treats provisional notes as visual only', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1
+    engine.handleEvent({ midi: 60, time: 1, confidence: 0.4, source: 'expected', provisional: true })
+    expect(notesOf(engine)[0]?.provisional).toBe(true)
+    expect(notesOf(engine)[0]?.state).toBe(0)
+    expect(engine.getStatus().scoreText).toBe('Get ready...')
+    expect(lastLogOf(engine)?.entries).toEqual([])
+
+    // a confirmed strike clears the highlight and scores
+    engine.handleEvent(mic(60, 1.02))
+    expect(notesOf(engine)[0]?.provisional).toBe(false)
+    expect(lastLogOf(engine)?.entries.map((e) => e.verdict)).toEqual(['hit'])
+  })
+
+  it('clears a provisional highlight after 1.5 seconds', () => {
+    const { clock, driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 4 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1
+    engine.handleEvent({ midi: 60, time: 1, confidence: 0.4, source: 'expected', provisional: true })
+    driver.step(1400)
+    expect(notesOf(engine)[0]?.provisional).toBe(true)
+    driver.step(200)
+    expect(notesOf(engine)[0]?.provisional).toBe(false)
+  })
+
+  it('uses detected pitches only for lights', () => {
+    const { driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    engine.setDetected(new Set([60]))
+    for (let i = 0; i < 20; i++) driver.step(100)
+    expect(engine.getStatus().scoreText).toBe('Hit 0 / 1')
+    expect(lastLogOf(engine)?.entries).toEqual([])
+  })
+
+  it('sends one event per on-screen press', () => {
+    const { clock, engine, keyboard } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.startPlay()
+    clock.time = 1
+    const key = keyboard.querySelector('.key[title="C4"]') as HTMLElement
+    key.dispatchEvent(new Event('pointerdown'))
+    key.dispatchEvent(new Event('pointerdown')) // still held: no second event
+    const entries = engine.getRunLog()?.entries ?? []
+    expect(entries.map((e) => e.verdict)).toEqual(['hit'])
+  })
+})
+
+describe('run ends and expected pitches', () => {
+  it('reports each run once', () => {
+    const { clock, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    const logs: RunLog[] = []
+    engine.onRunEnd((log) => logs.push(log))
+
+    engine.setInputActive(true)
+    engine.startPlay()
+    clock.time = 1.5
+    engine.handleEvent(mic(60, 1))
+    engine.handleEvent(mic(60, 1.05)) // the run already ended: no more logs
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.completed).toBe(true)
+
+    engine.startPlay()
+    engine.stopPlay()
+    engine.stopPlay()
+    expect(logs).toHaveLength(2)
+    expect(logs[1]?.completed).toBe(false)
+
+    engine.startPlay()
+    engine.abortRun('Stopped by the test')
+    expect(logs).toHaveLength(3)
+    expect(logs[2]?.completed).toBe(false)
+    expect(engine.getStatus().scoreText).toBe('Stopped by the test')
+  })
+
+  it('does not add misses when a run is aborted', () => {
+    const { clock, driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    engine.setInputActive(true)
+    engine.startPlay()
+    engine.abortRun('Paused')
+    clock.time = 10
+    driver.step(16)
+    expect(lastLogOf(engine)?.entries).toEqual([])
+    expect(lastLogOf(engine)?.completed).toBe(false)
+  })
+
+  it('publishes expected pitches only when they change', () => {
+    const { clock, driver, engine } = setup([
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 62, startBeat: 1, beats: 1 },
+    ])
+    engine.setInputActive(true)
+    const calls: number[][] = []
+    engine.onExpected((midis) => calls.push([...midis]))
+    engine.startPlay()
+    driver.step(16)
+    clock.time = 0.7
+    driver.step(16)
+    clock.time = 0.8
+    driver.step(16)
+    clock.time = 1.2
+    driver.step(16)
+    expect(calls).toEqual([[], [60], [60, 62]])
+  })
+})
+
+describe('diagnostics', () => {
+  it('updates diagnostics during silence without per-frame React work', () => {
+    const { driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    let now = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const emits = vi.fn()
+    engine.subscribe(emits)
+
+    const diag: Diagnostics = { ...EMPTY_DIAGNOSTICS, chunkCount: 0 }
+    // One second of silence: a worklet chunk every 10 ms.
+    for (let i = 0; i < 100; i++) {
+      now = i * 10
+      engine.setDiagnostics({ ...diag, chunkCount: i })
+      driver.step(10)
+    }
+    expect(emits.mock.calls.length).toBeLessThanOrEqual(4)
+    expect(emits.mock.calls.length).toBeGreaterThan(0)
+  })
+})

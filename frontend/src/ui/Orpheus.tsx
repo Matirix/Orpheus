@@ -12,6 +12,9 @@ import { parseMusicXML } from '../songs/musicxml'
 import type { Song } from '../songs/types'
 import type { Mode } from '../game/modes'
 import { MIN_FALLING_HEIGHT } from '../render/layout'
+import { ResultsPanel } from './panels/ResultsPanel'
+import { MicSetupPanel } from './panels/MicSetupPanel'
+import { RhythmPanel } from './panels/RhythmPanel'
 import './Orpheus.css'
 
 /** The clock and the engine must be the same instance pair. */
@@ -33,6 +36,37 @@ function keyboardHeight(): number {
 }
 
 const ALERT_RE = /unavailable|failed|denied|Could not start/i
+const noop = () => {}
+const noopAsync = async () => {}
+
+/** Detaches the engine listeners of each detector, so a disposed one stops feeding the engine. */
+const detachers = new WeakMap<NoteDetector, () => void>()
+
+function cancelledStart(): DOMException {
+  return new DOMException('Start was cancelled.', 'AbortError')
+}
+
+function isCancelled(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError'
+}
+
+/** Connects a detector to the engine once, and records how to disconnect it. */
+function connectDetector(detector: NoteDetector, engine: GameEngine): void {
+  const offs = [
+    detector.onNotes((notes) => engine.setDetected(notes)),
+    detector.onEvent((event) => engine.handleEvent(event)),
+    detector.onProgress((progress) => engine.handleProgress(progress)),
+    detector.onLevel(() => engine.setDiagnostics(detector.getDiagnostics())),
+    detector.onInterrupted((reason) => {
+      // The detector has already stopped its capture.
+      engine.abortRun(reason)
+      engine.setInputActive(false)
+      engine.setDetected(new Set())
+    }),
+    engine.onExpected((midis) => detector.setExpected(midis)),
+  ]
+  detachers.set(detector, () => offs.forEach((off) => off()))
+}
 
 export function Orpheus() {
   const [selected, setSelected] = useState<string>(Object.keys(BUILTIN_SONGS)[0] ?? 'Ode to Joy')
@@ -57,7 +91,12 @@ export function Orpheus() {
   // clock and Listen never played.
   const [{ clock, engine }] = useState(createEnginePair)
 
-  const detectorRef = useRef<NoteDetector | null>(null)
+  // One detector for the whole view. Preload and Play share this promise, so the
+  // model and the engine connections are made once.
+  const detectorRef = useRef<Promise<NoteDetector> | null>(null)
+  // Bumped whenever the microphone is released. A Play start that sees a newer
+  // value gives up, so a release during its await cannot be undone by it.
+  const micRunRef = useRef(0)
   const keyboardElRef = useRef<HTMLDivElement | null>(null)
   const fallingRef = useRef<HTMLCanvasElement | null>(null)
   const staffRef = useRef<HTMLCanvasElement | null>(null)
@@ -100,38 +139,101 @@ export function Orpheus() {
     }
   }, [])
 
-  useEffect(() => {
-    engine.onStatus(setStatus)
-    return () => {
-      engine.onStatus(() => {})
-    }
+  useEffect(() => engine.subscribe(setStatus), [engine])
+
+  /** Turns the microphone off. End the run first, so turning it off cannot mark notes missed. */
+  const releaseMic = useCallback(() => {
+    micRunRef.current++
+    detectorRef.current?.then((d) => d.stop(), noop)
+    engine.setInputActive(false)
+    engine.setDetected(new Set())
   }, [engine])
 
-  useEffect(() => {
-    if (!currentSong) return
-    engine.setSong(currentSong)
-    setBpm(currentSong.bpm)
-  }, [engine, currentSong])
+  // Any run that ends, by finishing or by Stop, releases the microphone.
+  useEffect(() => engine.onRunEnd(() => releaseMic()), [engine, releaseMic])
+
+  /** Returns the one detector, creating it on first use. */
+  const getDetector = useCallback((): Promise<NoteDetector> => {
+    if (!detectorRef.current) {
+      const created: Promise<NoteDetector> = import('../audio/basic-pitch-detector').then(
+        ({ BasicPitchDetector }) => {
+          const detector = new BasicPitchDetector()
+          if (detectorRef.current !== created) {
+            // Unmounted, or StrictMode remounted, while the module loaded.
+            detector.dispose()
+            throw cancelledStart()
+          }
+          connectDetector(detector, engine)
+          return detector
+        },
+        (err: unknown) => {
+          if (detectorRef.current === created) detectorRef.current = null
+          throw err
+        }
+      )
+      detectorRef.current = created
+    }
+    return detectorRef.current
+  }, [engine])
+
+  /** Forgets the detector and disposes it when it exists. The model is freed too. */
+  const dropDetector = useCallback(() => {
+    const pending = detectorRef.current
+    detectorRef.current = null
+    pending?.then(
+      (d) => {
+        detachers.get(d)?.()
+        detachers.delete(d)
+        d.dispose()
+      },
+      noop
+    )
+  }, [])
 
   useEffect(() => {
     engine.setMode(mode)
   }, [engine, mode])
 
-  // Release the microphone whenever the view unmounts.
   useEffect(() => {
-    return () => {
-      detectorRef.current?.stop()
-      detectorRef.current = null
-    }
-  }, [])
+    if (!currentSong) return
+    engine.setSong(currentSong)
+    releaseMic()
+    setBpm(currentSong.bpm)
+  }, [engine, currentSong, releaseMic])
 
   // Load the Tone module up front so the Listen click can resume the
-  // AudioContext synchronously, inside the user gesture — and warm Basic Pitch
-  // the same way, so Play does not spend its own gesture on a module download.
+  // AudioContext synchronously, inside the user gesture.
   useEffect(() => {
     void clock.prime()
-    void import('../audio/basic-pitch-detector')
   }, [clock])
+
+  // Load the model on mount, so Play does not wait for the download. Unmount
+  // releases the microphone and frees the detector.
+  useEffect(() => {
+    getDetector()
+      .then((d) => d.preload())
+      .catch((err: unknown) => {
+        if (!isCancelled(err)) console.warn('Could not preload note detection', err)
+      })
+    return () => {
+      engine.stopPlay()
+      releaseMic()
+      dropDetector()
+    }
+  }, [engine, getDetector, releaseMic, dropDetector])
+
+  // A hidden page cannot keep the microphone open.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden) return
+      if (engine.getStatus().playRunning) {
+        engine.abortRun('Paused because the app was in the background. Press Play to start again.')
+      }
+      releaseMic()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [engine, releaseMic])
 
   useEffect(() => {
     engine.setBpm(bpm)
@@ -188,8 +290,11 @@ export function Orpheus() {
       engine.stopDemo('Stopped')
       return
     }
+    // Listen takes the audio, so a Play run and the microphone end here.
+    engine.stopPlay()
+    releaseMic()
     // Resume the AudioContext synchronously from the gesture: Tone must be
-    // primed first, otherwise the resume happens after the activation expires.
+    // attached first, otherwise the resume happens after the activation expires.
     const started = clock.start()
     try {
       await started
@@ -228,54 +333,49 @@ export function Orpheus() {
     } finally {
       setBusy('')
     }
-  }, [clock, engine, status.demoPlaying])
-
-  /** Stops the mic detector and clears anything it was holding down. */
-  const stopMic = useCallback(() => {
-    detectorRef.current?.stop()
-    detectorRef.current = null
-    engine.setDetected(new Set())
-    engine.setDiagnostics(EMPTY_DIAGNOSTICS)
-  }, [engine])
+  }, [clock, engine, releaseMic, status.demoPlaying])
 
   const handlePlay = useCallback(async () => {
     if (status.playRunning) {
       engine.stopPlay()
-      stopMic()
+      releaseMic()
       return
     }
+    // A song with no notes never opens the microphone; the engine says why.
+    if (!currentSong?.parts.some((p) => p.notes.length > 0)) {
+      engine.startPlay()
+      return
+    }
+    // Resume before any await, so the tap still counts in Safari.
+    const resumed = clock.resume()
+    resumed.catch(noop)
+    const run = micRunRef.current
     setBusy('Requesting microphone access...')
     try {
-      if (!detectorRef.current) {
-        // The module was warmed at mount, so this resolves from cache and the
-        // AudioContext below is still created inside the click's gesture.
-        const { BasicPitchDetector } = await import(
-          '../audio/basic-pitch-detector'
-        )
-        const detector = new BasicPitchDetector()
-        detector.onNotes((notes) => {
-          engine.setDetected(notes)
-          engine.setDiagnostics(detector.getDiagnostics())
-        })
-        // start() is what prompts for the microphone.
-        await detector.start()
-        detectorRef.current = detector
-        engine.setDiagnostics(detector.getDiagnostics())
-      }
+      const detector = await getDetector()
+      // start() is what prompts for the microphone. It resumes its context first.
+      const started = detector.start(clock.context())
+      await Promise.all([started, resumed])
+      if (run !== micRunRef.current) throw cancelledStart()
+      engine.setInputActive(true)
       engine.startPlay()
     } catch (err) {
-      const name = err instanceof Error ? err.name : ''
-      const reason =
-        name === 'NotAllowedError' || name === 'SecurityError'
-          ? 'microphone permission was denied'
-          : err instanceof Error
-            ? err.message
-            : String(err)
-      setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
+      if (!isCancelled(err)) {
+        // A failed start after the microphone opened must not leave it on.
+        releaseMic()
+        const name = err instanceof Error ? err.name : ''
+        const reason =
+          name === 'NotAllowedError' || name === 'SecurityError'
+            ? 'microphone permission was denied'
+            : err instanceof Error
+              ? err.message
+              : String(err)
+        setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
+      }
     } finally {
       setBusy('')
     }
-  }, [engine, status.playRunning, stopMic])
+  }, [clock, currentSong, engine, getDetector, releaseMic, status.playRunning])
 
   /** Puts a parsed song in the menu and on the stage under the name it has there. */
   const loadSong = useCallback(
@@ -300,7 +400,7 @@ export function Orpheus() {
           const name = songName(title)
           // The MIDI landed in work/ as the job's own output, so it is loaded
           // rather than saved — saving would store a second copy.
-          loadSong(name, await parseMidi(midi))
+          loadSong(name, await parseMidi(midi, 'transcription'))
           setStatus((s) => ({ ...s, scoreText: `Loaded "${name}"` }))
         } catch (err) {
           setStatus((s) => ({
@@ -351,7 +451,7 @@ export function Orpheus() {
     setConverting('Contacting the backend...')
     try {
       const { midi, title } = await convertYouTubeToMidi(url, setConverting)
-      const song = await parseMidi(midi)
+      const song = await parseMidi(midi, 'transcription')
       // Titles repeat and run long; the library is keyed by name.
       const name = songName(title)
       // The MIDI already landed in work/ as the job's own output, so it is
@@ -374,6 +474,7 @@ export function Orpheus() {
   const scoreText = status.scoreText
   const micLive = status.playRunning || diag.chunkCount > 0
   const levelPct = Math.min(100, Math.round(diag.inputLevel * 100))
+  const latency = (ms: number | null) => (ms === null ? 'unknown' : `${ms.toFixed(1)} ms`)
 
   return (
     <div className="orpheus">
@@ -469,11 +570,11 @@ export function Orpheus() {
       <div className="notices" ref={noticesRef}>
         <div className="busy">{busy || converting || ' '}</div>
         <div className="telemetry">
-        {micLive && (
-          <div className="meter" aria-hidden="true">
-            <div className="meter-fill" style={{ width: `${levelPct}%` }} />
-          </div>
-        )}
+          {micLive && (
+            <div className="meter" aria-hidden="true">
+              <div className="meter-fill" style={{ width: `${levelPct}%` }} />
+            </div>
+          )}
           <details className="details">
             <summary>Input detail</summary>
             <div className="status">
@@ -484,10 +585,51 @@ export function Orpheus() {
                 chunks: {diag.chunkCount} level: {diag.inputLevel.toFixed(3)} peak:{' '}
                 {diag.peakProb.toFixed(2)} infer: {diag.inferenceMs.toFixed(0)}ms
               </div>
+              <div>
+                tensors: {diag.tensorCount} snapshot age: {diag.snapshotAgeMs.toFixed(0)} ms
+                skipped: {diag.skippedSeconds.toFixed(2)} s
+              </div>
+              <div>
+                Audio system latency: base {latency(diag.baseLatencyMs)}, output{' '}
+                {latency(diag.outputLatencyMs)}
+              </div>
+              <div>input: {diag.inputLabel || 'none'}</div>
+              <div>capture settings: {diag.inputSettings || 'none'}</div>
             </div>
           </details>
         </div>
       </div>
+
+      <ResultsPanel
+        engine={engine}
+        clock={clock}
+        getDetector={getDetector}
+        song={currentSong ?? null}
+        songId={null}
+        running={status.playRunning}
+        reloadSong={noopAsync}
+        practiseRange={noop}
+      />
+      <MicSetupPanel
+        engine={engine}
+        clock={clock}
+        getDetector={getDetector}
+        song={currentSong ?? null}
+        songId={null}
+        running={status.playRunning}
+        reloadSong={noopAsync}
+        practiseRange={noop}
+      />
+      <RhythmPanel
+        engine={engine}
+        clock={clock}
+        getDetector={getDetector}
+        song={currentSong ?? null}
+        songId={null}
+        running={status.playRunning}
+        reloadSong={noopAsync}
+        practiseRange={noop}
+      />
 
       <div className="instrument">
         <canvas ref={staffRef} className="staff-canvas" />
