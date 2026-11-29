@@ -1,0 +1,149 @@
+import type { NoteOnEvent } from '../audio/events'
+import { classifyExtra, type PlayedPitch } from './classify-extra'
+import {
+  HIT_WINDOW_S,
+  ON_TIME_S,
+  pushGap,
+  touchesGap,
+  type Gap,
+  type Judge,
+  type JudgedNote,
+  type NoteState,
+  type VerdictEntry,
+} from './judge'
+
+interface Pending {
+  readonly id: string
+  readonly midi: number
+  readonly startBeat: number
+  expectedTime: number
+  state: NoteState
+}
+
+/** Judges each strike by its played time against the note's expected time. */
+export class TimedJudge implements Judge {
+  private notes: Pending[]
+  private readonly byId = new Map<string, Pending>()
+  private readonly gaps: Gap[] = []
+  private pendingCount: number
+  private readonly lap: number
+  /** Matched notes from the last second, for the harmonic check. */
+  private recent: PlayedPitch[] = []
+  private newest = -Infinity
+
+  constructor(notes: readonly JudgedNote[], lap: number) {
+    this.lap = lap
+    this.notes = notes.map((n) => ({
+      id: n.id,
+      midi: n.midi,
+      startBeat: n.startBeat,
+      expectedTime: n.expectedTime,
+      state: 0 as NoteState,
+    }))
+    for (const n of this.notes) this.byId.set(n.id, n)
+    this.sort()
+    this.pendingCount = this.notes.length
+  }
+
+  /** Move notes that are still pending after a speed change. */
+  retime(timeOf: (beat: number) => number): void {
+    for (const n of this.notes) {
+      if (n.state === 0) n.expectedTime = timeOf(n.startBeat)
+    }
+    this.sort()
+  }
+
+  onEvent(event: NoteOnEvent, beat: number): VerdictEntry[] {
+    if (event.provisional) return []
+    this.newest = Math.max(this.newest, event.time)
+    this.recent = this.recent.filter((r) => r.time >= this.newest - 1)
+    let best: Pending | null = null
+    let bestGap = Infinity
+    for (const n of this.notes) {
+      if (n.state !== 0 || n.midi !== event.midi) continue
+      const gap = Math.abs(event.time - n.expectedTime)
+      if (gap > HIT_WINDOW_S + 1e-9) continue
+      // notes are sorted by expected time, then id, so the first closest one wins ties
+      if (best === null || gap < bestGap - 1e-9) {
+        best = n
+        bestGap = gap
+      }
+    }
+    if (best === null) {
+      const verdict = classifyExtra(event, this.recent)
+      return [{ verdict, midi: event.midi, beat, noteId: null, offsetMs: null, lap: this.lap }]
+    }
+    const offset = event.time - best.expectedTime
+    this.settle(best, 1)
+    this.recent.push({ midi: best.midi, time: event.time })
+    const verdict =
+      offset < -ON_TIME_S - 1e-9 ? 'early' : offset > ON_TIME_S + 1e-9 ? 'late' : 'hit'
+    return [
+      {
+        verdict,
+        midi: best.midi,
+        beat: best.startBeat,
+        noteId: best.id,
+        offsetMs: Math.round(offset * 1000) || 0,
+        lap: this.lap,
+      },
+    ]
+  }
+
+  advance(finalizedUntil: number): VerdictEntry[] {
+    const out: VerdictEntry[] = []
+    for (const n of this.notes) {
+      if (n.state !== 0 || finalizedUntil <= n.expectedTime + HIT_WINDOW_S) continue
+      const unknown = touchesGap(
+        this.gaps,
+        n.expectedTime - HIT_WINDOW_S,
+        n.expectedTime + HIT_WINDOW_S
+      )
+      this.settle(n, 2)
+      out.push({
+        verdict: unknown ? 'unknown' : 'missed',
+        midi: n.midi,
+        beat: n.startBeat,
+        noteId: n.id,
+        offsetMs: null,
+        lap: this.lap,
+      })
+    }
+    return out
+  }
+
+  addGap(from: number, to: number): void {
+    pushGap(this.gaps, from, to)
+  }
+
+  stateOf(noteId: string): NoteState {
+    return this.byId.get(noteId)?.state ?? 0
+  }
+
+  expectedMidis(now: number): number[] {
+    const midis = new Set<number>()
+    for (const n of this.notes) {
+      if (n.state === 0 && n.expectedTime >= now - HIT_WINDOW_S && n.expectedTime <= now + 0.4) {
+        midis.add(n.midi)
+      }
+    }
+    return [...midis].sort((a, b) => a - b)
+  }
+
+  get done(): boolean {
+    return this.pendingCount === 0
+  }
+
+  private settle(n: Pending, state: NoteState): void {
+    if (n.state === 0) this.pendingCount--
+    n.state = state
+  }
+
+  private sort(): void {
+    this.notes.sort((a, b) => a.expectedTime - b.expectedTime || cmpId(a.id, b.id))
+  }
+}
+
+function cmpId(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}

@@ -17,6 +17,8 @@ export class KeyboardRenderer {
   readonly geom: Record<number, KeyGeom> = {}
   readonly keyEls: Record<number, HTMLElement> = {}
   readonly manual = new Set<number>()
+  /** Called once when a key goes from not pressed to pressed. */
+  onPress: ((midi: number) => void) | null = null
   private container: HTMLElement | null = null
   private whiteCount = 0
   private whiteWidth = 0
@@ -53,7 +55,7 @@ export class KeyboardRenderer {
       container.appendChild(el)
       this.keyEls[m] = el
       this.geom[m] = { x, w, black }
-      bind(el, 'pointerdown', (midi) => this.manual.add(midi))
+      bind(el, 'pointerdown', (midi) => this.press(midi))
       bind(el, 'pointerup', (midi) => this.manual.delete(midi))
       bind(el, 'pointerleave', (midi) => this.manual.delete(midi))
       if (!black) this.whiteCount++
@@ -75,6 +77,12 @@ export class KeyboardRenderer {
     this.whiteCount = 0
     this.whiteWidth = 0
     this.manual.clear()
+  }
+
+  private press(midi: number): void {
+    if (this.manual.has(midi)) return
+    this.manual.add(midi)
+    this.onPress?.(midi)
   }
 
   setActive(active: Set<number>): void {
