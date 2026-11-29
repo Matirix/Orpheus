@@ -1,0 +1,255 @@
+import { describe, expect, it } from 'vitest'
+import {
+  DEDUPE_S,
+  OnsetTracker,
+  type OnsetWindow,
+} from '../../src/audio/onset-tracker'
+import {
+  MODEL_FRAMES,
+  MODEL_HOP,
+  MODEL_PITCHES,
+  MODEL_SAMPLE_RATE,
+} from '../../src/audio/pitch-model'
+
+const HOP_S = MODEL_HOP / MODEL_SAMPLE_RATE
+
+interface Strike {
+  /** Absolute frame index on the shared frame grid. */
+  frame: number
+  midi: number
+  value?: number
+}
+
+/**
+ * A 172-frame window that starts at absolute frame `startFrame`. Each strike is a peak with
+ * lower neighbours on both sides, so it has one local maximum.
+ */
+function windowAt(
+  startFrame: number,
+  strikes: Strike[],
+  capturedFrom = 0
+): OnsetWindow {
+  const onsets = new Float32Array(MODEL_FRAMES * MODEL_PITCHES)
+  const put = (k: number, pitch: number, v: number): void => {
+    if (k < 0 || k >= MODEL_FRAMES) return
+    const i = k * MODEL_PITCHES + pitch
+    onsets[i] = Math.max(onsets[i] ?? 0, v)
+  }
+  for (const s of strikes) {
+    const k = s.frame - startFrame
+    const v = s.value ?? 0.9
+    put(k, s.midi - 21, v)
+    put(k - 1, s.midi - 21, 0.6 * v)
+    put(k + 1, s.midi - 21, 0.6 * v)
+  }
+  return {
+    onsets,
+    startTime: startFrame * HOP_S,
+    capturedFrom: capturedFrom * HOP_S,
+  }
+}
+
+/** Seeded generator, so the random tests always run the same way. */
+function seeded(seed: number): () => number {
+  let s = seed
+  return () => {
+    s = (s * 1664525 + 1013904223) % 4294967296
+    return s / 4294967296
+  }
+}
+
+describe('OnsetTracker', () => {
+  it('turns a peak into one timestamped event', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+
+    const { events } = tracker.process(
+      windowAt(0, [{ frame: 50, midi: 60, value: 0.8 }]),
+      0.5,
+      4
+    )
+
+    expect(events).toHaveLength(1)
+    expect(events[0]?.midi).toBe(60)
+    expect(events[0]?.time).toBeCloseTo(50 * HOP_S, 9)
+    expect(events[0]?.confidence).toBeCloseTo(0.8, 6)
+    expect(events[0]?.source).toBe('mic')
+    expect(events[0]?.provisional).toBe(false)
+  })
+
+  it('deduplicates one onset across passes', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+
+    // The note sits in the overlap at the right edge of the first pass.
+    const first = tracker.process(
+      windowAt(0, [{ frame: 160, midi: 60 }]),
+      0.5,
+      4
+    )
+    expect(first.events).toHaveLength(1)
+
+    // The next pass finds the same strike one frame later.
+    const second = tracker.process(
+      windowAt(86, [{ frame: 161, midi: 60 }]),
+      0.5,
+      4
+    )
+    expect(second.events).toHaveLength(0)
+  })
+
+  it('keeps repeated strikes separate', () => {
+    // Frame gaps of 5, 9, 17, 26 and 35 are about 50, 100, 200, 300 and 400 ms.
+    for (const gap of [5, 9, 17, 26, 35]) {
+      const tracker = new OnsetTracker()
+      tracker.reset(0)
+      const strikes = [
+        { frame: 40, midi: 60 },
+        { frame: 40 + gap, midi: 60 },
+      ]
+
+      const { events } = tracker.process(windowAt(0, strikes), 0.5, 4)
+
+      expect(events).toHaveLength(2)
+      expect(events[1]!.time - events[0]!.time).toBeGreaterThan(DEDUPE_S)
+    }
+  })
+
+  it('finds every onset at any supported pass period', () => {
+    // Eight notes about 150 ms apart on the frame grid.
+    const strikes = Array.from({ length: 8 }, (_, i) => ({
+      frame: 40 + 13 * i,
+      midi: 60 + i,
+    }))
+
+    for (const period of [13, 26, 52, 86, 129]) {
+      for (const offset of [0, 3, 7]) {
+        const tracker = new OnsetTracker()
+        tracker.reset(0)
+        const found = []
+        for (let start = offset; start <= 200; start += period) {
+          found.push(
+            ...tracker.process(windowAt(start, strikes), 0.5, 4).events
+          )
+        }
+
+        expect(found.map((e) => e.midi).sort((a, b) => a - b)).toEqual(
+          strikes.map((s) => s.midi)
+        )
+        for (const event of found) {
+          const strike = strikes.find((s) => s.midi === event.midi)
+          expect(event.time).toBeCloseTo((strike?.frame ?? -1) * HOP_S, 9)
+        }
+      }
+    }
+  })
+
+  it('recovers an onset delayed by the right edge', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+    const strikes = [{ frame: 168, midi: 64 }]
+
+    // Frame 168 is past the last usable frame of the first pass.
+    expect(tracker.process(windowAt(0, strikes), 0.5, 4).events).toHaveLength(0)
+
+    const later = tracker.process(windowAt(86, strikes), 0.5, 4)
+    expect(later.events).toHaveLength(1)
+    expect(later.events[0]?.time).toBeCloseTo(168 * HOP_S, 9)
+  })
+
+  it('never sends an event behind its watermark', () => {
+    const random = seeded(7)
+    const strikes: Strike[] = []
+    for (let i = 0; i < 80; i++) {
+      const frame = 20 + Math.floor(random() * 1500)
+      const midi = 40 + Math.floor(random() * 40)
+      const clash = strikes.some(
+        (s) => s.midi === midi && Math.abs(s.frame - frame) < 6
+      )
+      if (!clash) strikes.push({ frame, midi, value: 0.6 + random() * 0.35 })
+    }
+
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+    let watermark = 0
+    const sent: { midi: number; time: number }[] = []
+    for (let start = 0; start <= 1600;) {
+      // Each pass moves every peak by up to one frame.
+      const jittered = strikes.map((s) => ({
+        ...s,
+        frame: s.frame + Math.floor(random() * 3) - 1,
+      }))
+      const { events, progress } = tracker.process(
+        windowAt(start, jittered),
+        0.5,
+        4
+      )
+
+      for (const event of events) {
+        expect(event.time).toBeGreaterThan(watermark + 1e-6)
+        sent.push({ midi: event.midi, time: event.time })
+      }
+      expect(progress.finalizedUntil).toBeGreaterThanOrEqual(watermark)
+      watermark = progress.finalizedUntil
+      start += 13 + Math.floor(random() * 117)
+    }
+
+    for (const a of sent) {
+      const near = sent.filter(
+        (b) => b.midi === a.midi && Math.abs(b.time - a.time) < DEDUPE_S
+      )
+      expect(near).toHaveLength(1)
+      expect(
+        strikes.some(
+          (s) =>
+            s.midi === a.midi && Math.abs(s.frame * HOP_S - a.time) <= 2 * HOP_S
+        )
+      ).toBe(true)
+    }
+  })
+
+  it('reports unanalysed audio once', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+
+    const first = tracker.process(windowAt(0, []), 0.5, 4)
+    const late = tracker.process(windowAt(300, []), 0.5, 4)
+    const next = tracker.process(windowAt(330, []), 0.5, 4)
+
+    expect(first.progress.gap).toBeNull()
+    expect(late.progress.gap).not.toBeNull()
+    expect(late.progress.gap?.from).toBeCloseTo(
+      first.progress.finalizedUntil,
+      9
+    )
+    expect(late.progress.gap?.to).toBeCloseTo((300 + 15) * HOP_S, 9)
+    expect(next.progress.gap).toBeNull()
+  })
+
+  it('does not report startup padding as missing audio', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+    const padded: OnsetWindow = {
+      onsets: new Float32Array(MODEL_FRAMES * MODEL_PITCHES),
+      startTime: -1,
+      capturedFrom: 0,
+    }
+
+    const { progress } = tracker.process(padded, 0.5, 4)
+
+    expect(progress.gap).toBeNull()
+  })
+
+  it('advances through silence and capture restarts', () => {
+    const tracker = new OnsetTracker()
+    tracker.reset(0)
+
+    expect(tracker.advanceSilence(2)).toEqual({ finalizedUntil: 2, gap: null })
+    expect(tracker.advanceSilence(1)).toEqual({ finalizedUntil: 2, gap: null })
+    expect(tracker.skipTo(3)).toEqual({
+      finalizedUntil: 3,
+      gap: { from: 2, to: 3 },
+    })
+    expect(tracker.skipTo(2.5)).toEqual({ finalizedUntil: 3, gap: null })
+  })
+})
