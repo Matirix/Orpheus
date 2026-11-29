@@ -261,4 +261,31 @@ describe('RhythmPanel', () => {
     expect(reloadSong).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('status')).toBeNull()
   })
+  it('blocks reanalysis during a save or with unsaved fixes', async () => {
+    vi.mocked(getRhythm).mockResolvedValue(makeInfo())
+    const save = deferred<RhythmInfo>()
+    vi.mocked(saveRhythm).mockReturnValueOnce(save.promise)
+    const reloadSong = vi.fn(async () => {})
+    render(<RhythmPanel {...panelProps('a', { reloadSong })} />)
+    await screen.findByText('About 120 BPM, 4/4')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analyse again' }))
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+
+    fireEvent.change(screen.getByLabelText('Tempo'), { target: { value: '2' } })
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+    expect(screen.getByText('Apply or undo your fixes before analysing again.')).toBeInTheDocument()
+
+    fireEvent.click(apply())
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+    expect(screen.getByLabelText('Tempo')).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(reanalyze).not.toHaveBeenCalled()
+
+    await act(async () => {
+      save.resolve(makeInfo({ corrections: { ...DEFAULTS, tempo_factor: 2 } }))
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled())
+    expect(reanalyze).not.toHaveBeenCalled()
+  })
 })

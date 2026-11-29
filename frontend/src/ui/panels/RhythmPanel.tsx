@@ -214,13 +214,14 @@ function SongRhythm({ songId, song, running, reloadSong }: SongRhythmProps) {
         <div className="rhythm__confirm">
           <p>{CONFIRM_TEXT}</p>
           <div className="rhythm__row">
-            <button type="button" className="rhythm__button rhythm__button--primary" disabled={running} onClick={() => void analyse()}>
+            <button type="button" className="rhythm__button rhythm__button--primary" disabled={locked || blocked} onClick={() => void analyse()}>
               Confirm
             </button>
             <button type="button" className="rhythm__button" onClick={() => setConfirming(false)}>
               Cancel
             </button>
           </div>
+          {blocked && <p className="rhythm__muted">Apply or undo your fixes before analysing again.</p>}
         </div>
       )
     }
