@@ -114,9 +114,13 @@ def _times(value: object) -> tuple[float, ...]:
     for item in value:
         if isinstance(item, bool) or not isinstance(item, int | float):
             raise _damaged()
-        if not math.isfinite(item) or item < 0:
+        try:
+            number = float(item)
+        except OverflowError as e:
+            raise _damaged() from e
+        if not math.isfinite(number) or number < 0:
             raise _damaged()
-        times.append(float(item))
+        times.append(number)
     if any(b < a for a, b in itertools.pairwise(times)):
         raise _damaged()
     return tuple(times)

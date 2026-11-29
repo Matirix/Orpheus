@@ -43,6 +43,7 @@ def test_validates_saved_analysis(tmp_path: Path):
         json.dumps({**saved, "source": "guess"}),
         json.dumps({**saved, "beats": [1.0, 0.5]}),
         json.dumps({**saved, "beats": [0.0, "NaN"]}),
+        json.dumps({**saved, "beats": [0.0, 10**400]}),
         json.dumps({**saved, "downbeats": [True]}),
         json.dumps({**saved, "corrections": {"tempo_factor": 3}}),
     ]
@@ -88,3 +89,45 @@ def test_rebuild_writes_the_analysis_and_score(tmp_path: Path):
     assert info["bpm"] == 120
     assert (tmp_path / "score.musicxml").read_bytes().startswith(b"<?xml")
     assert service.load_analysis(tmp_path) is not None
+
+
+_VALID_CORRECTIONS = {
+    "tempo_factor": 1,
+    "downbeat_shift": 0,
+    "meter": None,
+    "grid": "auto",
+    "hands": {},
+}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {k: v for k, v in _VALID_CORRECTIONS.items() if k != "grid"},
+        {**_VALID_CORRECTIONS, "extra": 1},
+        {**_VALID_CORRECTIONS, "tempo_factor": True},
+        {**_VALID_CORRECTIONS, "tempo_factor": 3},
+        {**_VALID_CORRECTIONS, "tempo_factor": 10**400},
+        {**_VALID_CORRECTIONS, "downbeat_shift": True},
+        {**_VALID_CORRECTIONS, "downbeat_shift": -1},
+        {**_VALID_CORRECTIONS, "downbeat_shift": 12},
+        {**_VALID_CORRECTIONS, "meter": {"numerator": 7, "denominator": 8}},
+        {**_VALID_CORRECTIONS, "hands": {"n01": "left"}},
+        {**_VALID_CORRECTIONS, "hands": {"n1": "middle"}},
+        {**_VALID_CORRECTIONS, "hands": {f"n{i}": "right" for i in range(20_001)}},
+    ],
+)
+def test_corrections_are_strict(value):
+    with pytest.raises(RhythmError):
+        Corrections.from_json(value)
+
+
+def test_valid_corrections_round_trip():
+    value = {
+        "tempo_factor": 0.5,
+        "downbeat_shift": 11,
+        "meter": {"numerator": 6, "denominator": 8},
+        "grid": "triplet",
+        "hands": {"n0": "left", "n12": "right"},
+    }
+    assert Corrections.from_json(value).to_json() == value

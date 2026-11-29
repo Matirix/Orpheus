@@ -76,9 +76,7 @@ class Corrections:
         expected = {"tempo_factor", "downbeat_shift", "meter", "grid", "hands"}
         if set(value) != expected:
             raise RhythmError("The corrections are not valid.")
-        tempo = _number(value["tempo_factor"])
-        if tempo not in (0.5, 1, 2):
-            raise RhythmError("The tempo must be half, normal or double.")
+        tempo = _tempo(value["tempo_factor"])
         shift = value["downbeat_shift"]
         if not _is_int(shift) or not 0 <= shift <= 11:
             raise RhythmError("The bar line must be between 0 and 11.")
@@ -111,8 +109,9 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _number(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
+def _tempo(value: object) -> float:
+    # Checked before float(): a huge int would overflow the conversion.
+    if isinstance(value, bool) or not isinstance(value, int | float) or value not in (0.5, 1, 2):
         raise RhythmError("The tempo must be half, normal or double.")
     return float(value)
 
