@@ -196,25 +196,21 @@ describe('detector events', () => {
     detector.onEvent((e) => log.push(e))
     detector.onProgress((p) => log.push(p))
 
-    await startWith(detector, markedBatch())
-    for (let i = 0; i < 200; i++) {
-      feedBatch(new Float32Array(512))
-      await vi.advanceTimersByTimeAsync(23)
-    }
+    // The note and its finalising progress come from the same first pass.
+    const off = detector.onStarted(() => {
+      feedBatch(markedBatch())
+      for (let i = 0; i < 80; i++) feedBatch(new Float32Array(512))
+      off()
+    })
+    await detector.start(context as unknown as AudioContext)
+    await vi.advanceTimersByTimeAsync(0)
 
-    const event = log.find((entry): entry is NoteOnEvent => 'midi' in entry)
-    expect(event).toBeDefined()
-    const index = log.indexOf(event!)
-    // No earlier progress message may already finalise this event's time.
-    for (const entry of log.slice(0, index)) {
-      if (!('midi' in entry))
-        expect(entry.finalizedUntil).toBeLessThan(event!.time)
-    }
-    expect(
-      log.some(
-        (entry) => !('midi' in entry) && entry.finalizedUntil >= event!.time
-      )
-    ).toBe(true)
+    const [event, progress] = log
+    expect(event).toMatchObject({ midi: MIDI })
+    expect(progress).not.toHaveProperty('midi')
+    expect((progress as DetectionProgress).finalizedUntil).toBeGreaterThan(
+      (event as NoteOnEvent).time
+    )
   })
 
   it('drops a pass after stop', async () => {
@@ -283,6 +279,36 @@ describe('detector events', () => {
     expect(progress[0]?.gap).not.toBeNull()
     expect(progress.every((p) => p.finalizedUntil >= restartAt - 1e-9)).toBe(
       true
+    )
+
+    await vi.advanceTimersByTimeAsync(200)
+    const gaps = progress.filter((p) => p.gap !== null)
+    expect(gaps).toHaveLength(1)
+    const gap = gaps[0]!.gap!
+    expect(detector.getDiagnostics().skippedSeconds).toBeCloseTo(
+      gap.to - gap.from,
+      9
+    )
+  })
+
+  it('stops when capture time moves backward', async () => {
+    const detector = makeDetector(markerModel())
+    const progress = vi.fn()
+    const interrupted = vi.fn()
+    detector.onProgress(progress)
+    detector.onInterrupted(interrupted)
+
+    await startWith(detector, new Float32Array(512))
+    nextFrame += 3 * RATE
+    feedBatch(new Float32Array(512))
+    const before = progress.mock.calls.length
+    nextFrame = 0
+    feedBatch(new Float32Array(512))
+
+    expect(progress).toHaveBeenCalledTimes(before)
+    expect(interrupted).toHaveBeenCalledTimes(1)
+    expect(interrupted).toHaveBeenCalledWith(
+      'Audio was interrupted. Press Play to start again.'
     )
   })
 

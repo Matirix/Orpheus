@@ -383,17 +383,23 @@ describe('detector lifecycle', () => {
   it('keeps running after one failed pass', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const model = fakeModel()
-    model.run.mockRejectedValueOnce(new Error('boom'))
+    const boom = new Error('boom')
+    // Fail, fail, succeed, fail, fail, then succeed. The success resets the count.
+    model.run
+      .mockRejectedValueOnce(boom)
+      .mockRejectedValueOnce(boom)
+      .mockResolvedValueOnce(silentOutput())
+      .mockRejectedValueOnce(boom)
+      .mockRejectedValueOnce(boom)
     const detector = makeDetector(asModel(model))
     const interrupted = vi.fn()
     detector.onInterrupted(interrupted)
 
     await startDetector(detector, context)
-    await vi.advanceTimersByTimeAsync(250)
-    await vi.advanceTimersByTimeAsync(250)
+    await vi.advanceTimersByTimeAsync(1100)
 
     expect(interrupted).not.toHaveBeenCalled()
-    expect(model.run.mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(model.run.mock.calls.length).toBeGreaterThan(5)
   })
 
   it('reports unknown capture settings without failing', async () => {
@@ -449,8 +455,10 @@ describe('detector lifecycle', () => {
     const detector = makeDetector(asModel(model))
     const levels = vi.fn()
     detector.onLevel(levels)
+    context.currentTime = 10
 
     await startDetector(detector, context)
+    await vi.advanceTimersByTimeAsync(0)
 
     expect(FakeWorkletNode.instances[0]?.name).toBe('orpheus-capture')
     expect(levels).toHaveBeenCalledTimes(10)
@@ -459,6 +467,36 @@ describe('detector lifecycle', () => {
     const samples = model.run.mock.calls[0]?.[0]
     expect(samples).toHaveLength(MODEL_WINDOW)
     expect(samples?.at(-1)).toBeCloseTo(0.5)
+    // The snapshot ends after 5120 samples at 22050 Hz, which the pass must use.
+    expect(detector.getDiagnostics().snapshotAgeMs).toBeCloseTo(
+      (10 - 5120 / 22050) * 1000,
+      3
+    )
+  })
+
+  it('lights keys and reports the recent peak', async () => {
+    const frames = new Float32Array(FRAME_COUNT)
+    // Frame 171 is past the frames that balanced speed reads.
+    frames[169 * MODEL_PITCHES + (60 - 21)] = 1
+    frames[171 * MODEL_PITCHES + (61 - 21)] = 1
+    const onsets = new Float32Array(FRAME_COUNT)
+    onsets[0] = 0.75
+    const model = fakeModel()
+    model.run.mockResolvedValueOnce({ frames, onsets })
+    const detector = makeDetector(asModel(model))
+    // Read the peak at the moment of the first key update, before a silent pass resets it.
+    const seen: { lit: Set<number>; peak: number }[] = []
+    detector.onNotes((lit) =>
+      seen.push({ lit: new Set(lit), peak: detector.getDiagnostics().peakProb })
+    )
+
+    await startDetector(detector, context)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(seen[0]).toEqual({ lit: new Set([60]), peak: 0.75 })
+
+    await vi.advanceTimersByTimeAsync(5)
+    expect(detector.getDiagnostics().peakProb).toBe(0)
   })
 
   it("waits for a stopped run's model call", async () => {
