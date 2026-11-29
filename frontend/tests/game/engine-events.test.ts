@@ -470,11 +470,11 @@ describe('tempo changes during the count-in', () => {
       { midi: 60, startBeat: 0, beats: 1 },
       { midi: 62, startBeat: 8, beats: 1 },
     ])
-    faster.engine.setBpm(60)
+    faster.engine.setSpeed(50)
     faster.engine.setInputActive(true)
     faster.engine.startPlay()
     faster.clock.time = 0.1
-    faster.engine.setBpm(120)
+    faster.engine.setSpeed(100)
     faster.clock.time = 1.05
     faster.engine.handleEvent(mic(60, 1.05))
     expect(faster.engine.getRunLog()?.entries.map((e) => e.verdict)).toEqual(['hit'])
@@ -485,7 +485,7 @@ describe('tempo changes during the count-in', () => {
     slower.engine.setInputActive(true)
     slower.engine.startPlay()
     slower.clock.time = 0.1
-    slower.engine.setBpm(60)
+    slower.engine.setSpeed(50)
     slower.clock.time = 1
     slower.engine.handleEvent(mic(65, 1))
     expect(slower.engine.getRunLog()?.entries).toEqual([])

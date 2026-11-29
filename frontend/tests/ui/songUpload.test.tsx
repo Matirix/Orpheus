@@ -72,7 +72,7 @@ describe('uploading a song', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('my-tune')
   })
 
-  it('applies the uploaded song tempo to the tempo control', async () => {
+  it('shows the uploaded song tempo at full speed', async () => {
     const { container } = render(<Orpheus />)
     const file = new File([new Uint8Array([0x4d, 0x54, 0x68, 0x64])], 'slow.mid', {
       type: 'audio/midi',
@@ -80,11 +80,9 @@ describe('uploading a song', () => {
     const input = container.querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [file] } })
 
-    await waitFor(() => {
-      expect((screen.getByLabelText(/Tempo/i) as HTMLInputElement).value).toBe('90')
-    })
-    // the engine must get the new tempo too, not just the slider
-    expect(screen.getByText(/^90$/)).toBeTruthy()
+    // A 90 BPM song is shown at its own tempo: 100% speed, and the BPM is trusted.
+    await waitFor(() => expect(screen.getByRole('slider', { name: /Speed/i })).toHaveValue('100'))
+    await waitFor(() => expect(screen.getByText('90 BPM')).toBeTruthy())
   })
 
   it('sends an audio recording to the backend and shows the song it comes back as', async () => {

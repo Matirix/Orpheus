@@ -19,7 +19,8 @@ import {
 import { inLoop, isValidLoop, lapQuality, SpeedRamp, type LoopRamp, type LoopRange } from './loop'
 import type { Mode } from './modes'
 import { isSelected, type OtherNotes, type PracticeSelection } from './practice'
-import { NoteScheduler } from './scheduler'
+import { NoteScheduler, SCHEDULE_AHEAD_S, type PlayableNote } from './scheduler'
+import { countInLength, MetronomeScheduler, type MetronomeMode } from './metronome'
 import { TimedJudge } from './timed-judge'
 import { GROUP_EPSILON_BEATS, REPEAT_GUARD_S, WaitJudge } from './wait-judge'
 
@@ -55,6 +56,8 @@ export interface EngineStatus {
   diagnostics: Diagnostics
   /** The newest lap, 0-based. */
   lap: number
+  /** Practice speed, as a percentage of the song's tempo. */
+  speed: number
 }
 
 export interface EngineOptions {
@@ -76,6 +79,8 @@ interface Lap {
   judge: Judge
   /** Timed laps: the lap's own timeline. */
   clock: SongClock
+  /** The count-in, in beats; fixed for the lap. */
+  countInBeats: number
   firstBeat: number
   startBeat: number
   endBeat: number
@@ -94,10 +99,8 @@ interface Lap {
   entries: VerdictEntry[]
 }
 
-const COUNTDOWN_BEATS = 2
 /** Diagnostics are status text: a few updates a second is plenty. */
 const DIAGNOSTIC_EMIT_INTERVAL_MS = 250
-const LOOKAHEAD_SECONDS = 0.25
 /** How long a provisional (unconfirmed) note stays highlighted. */
 const PROVISIONAL_SECONDS = 1.5
 const PROVISIONAL_WINDOW_S = HIT_WINDOW_S
@@ -113,6 +116,8 @@ const MAX_LAPS_PER_FRAME = 20
 const MIN_PERCENT = 25
 const MAX_PERCENT = 100
 const BEAT_TOL = 1e-6
+/** A tiny step past a beat, so a pulse or note at that beat is not sent twice. */
+const PAST_BEAT = 1e-5
 
 export function buildGameNotes(
   song: Song,
@@ -155,6 +160,17 @@ export class GameEngine {
   private readonly falling = new FallingRenderer()
   /** Listen's own timeline. Play uses each lap's clock. */
   private readonly songClock = new SongClock()
+  /** Plays Listen's notes, and the accompaniment's. */
+  private readonly listenScheduler = new NoteScheduler((midi, time, duration) =>
+    this.playNote(midi, time, duration)
+  )
+  private readonly metronome = new MetronomeScheduler((time, accent) =>
+    this.click(time, accent)
+  )
+  private metronomeMode: MetronomeMode = 'visual'
+  private lamp: HTMLElement | null = null
+  private lampOn = false
+  private lampAccent = false
 
   private readonly statusSubs = new Set<(status: EngineStatus) => void>()
   private readonly expectedSubs = new Set<(midis: readonly number[]) => void>()
@@ -168,7 +184,7 @@ export class GameEngine {
   private practice: PracticeSelection = { kind: 'all' }
   private otherNotes: OtherNotes = 'show'
   private readonly accompaniment = new NoteScheduler((midi, time, duration) =>
-    this.playOther(midi, time, duration)
+    this.playNote(midi, time, duration)
   )
   private accompanying = false
   private song: Song | null = null
@@ -200,11 +216,10 @@ export class GameEngine {
   private runLapCount = 0
 
   private demoPlaying = false
-  private demoNotes: GameNote[] = []
-  private demoNextIndex = 0
-  private demoBps = 1
+  private demoNotes: PlayableNote[] = []
   private demoStart = 0
   private demoEnd = 0
+  private demoCountIn = 0
 
   private diagnostics: Diagnostics = EMPTY_DIAGNOSTICS
   private lastScoreText = ''
@@ -278,8 +293,11 @@ export class GameEngine {
 
   setMode(mode: Mode): void {
     this.mode = mode
-    // Accompaniment needs the steady clock of Timed mode.
-    if (mode === 'wait') this.stopAccompaniment()
+    // Accompaniment and the beat light need the steady clock of Timed mode.
+    if (mode === 'wait') {
+      this.stopAccompaniment()
+      this.clearLamp()
+    }
   }
 
   /** Which notes are scored. Ends a Play run and Listen; the same selection does nothing. */
@@ -323,31 +341,80 @@ export class GameEngine {
   }
 
   /**
-   * Live tempo control, as a percentage of the song's tempo. Stops Listen; during Play
-   * it changes the newest lap only. A change by hand resets the speed ramp.
+   * Practice speed, as a percentage of the song's tempo: rounded and limited to 25-100.
+   * Listen keeps its place. Play changes only the newest lap. A change by hand resets the ramp.
    */
-  setBpm(bpm: number): void {
-    if (!Number.isFinite(bpm) || !this.song) return
-    const percent = Math.min(MAX_PERCENT, Math.max(MIN_PERCENT, Math.round((100 * bpm) / this.originalBpm)))
-    if (percent === this.percent) return
-    this.percent = percent
-    this.bpm = (this.originalBpm * percent) / 100
-    if (this.rampSettings) this.ramp = new SpeedRamp(this.rampSettings)
-    if (this.demoPlaying) {
-      this.stopDemo('Stopped')
-      return
-    }
+  setSpeed(percent: number): void {
+    if (!Number.isFinite(percent)) throw new RangeError('speed must be finite')
+    this.changeSpeed(Math.min(MAX_PERCENT, Math.max(MIN_PERCENT, Math.round(percent))), true)
+  }
+
+  getSpeed(): number {
+    return this.percent
+  }
+
+  /** Off, a beat light, or a beat light with clicks. Clicks start at the next pulse. */
+  setMetronome(mode: MetronomeMode): void {
+    if (mode === this.metronomeMode) return
+    this.metronomeMode = mode
+    if (mode === 'off') this.clearLamp()
+    const now = this.clock.now()
+    const lap = this.current()
+    if (lap && lap.mode === 'timed') this.metronome.reset(lap.clock.beatAt(now) + PAST_BEAT)
+    if (this.demoPlaying) this.metronome.reset(this.songClock.beatAt(now) + PAST_BEAT)
+  }
+
+  /** The element that shows the beat. Its state is set in place, only when it changes. */
+  setBeatLamp(el: HTMLElement | null): void {
+    if (el === this.lamp) return
+    this.clearLamp()
+    this.lamp = el
+    this.lampOn = false
+    this.lampAccent = false
+    el?.setAttribute('data-on', 'false')
+    el?.setAttribute('data-accent', 'false')
+  }
+
+  /**
+   * Changes the speed. A Timed run changes only its newest lap, after any lap
+   * that is due is created. Listen keeps its beat and sends each note once.
+   * `byUser` resets the speed ramp; a ramp change does not.
+   */
+  private changeSpeed(next: number, byUser: boolean): void {
+    if (next === this.percent) return
+    const now = this.clock.now()
+    // A change at or after a lap end first creates the laps that are due.
+    this.createDueLaps(now)
+    this.percent = next
+    this.bpm = (this.originalBpm * next) / 100
+    if (byUser && this.rampSettings) this.ramp = new SpeedRamp(this.rampSettings)
     const lap = this.current()
     if (lap && lap.mode === 'timed') {
-      const now = this.clock.now()
       lap.clock.setRate(now, this.bps())
-      // A pending note moves with the tempo; a lap that has heard an event keeps its window.
       if (lap.judge instanceof TimedJudge) lap.judge.retime((beat) => lap.clock.timeOf(beat))
       lap.endTime = lap.clock.timeOf(lap.endBeat)
       const open = lap.clock.timeOf(lap.firstBeat) - HIT_WINDOW_S
+      // A lap that has heard an event keeps its window, so no earlier strike is taken as its own.
       lap.openTime = lap.heard ? Math.max(lap.openTime, open) : open
+      this.metronome.reset(lap.clock.beatAt(now) + PAST_BEAT)
       this.publishExpected()
     }
+    if (this.demoPlaying) this.changeListenSpeed(now)
+    this.emit()
+  }
+
+  /** Listen: the beat carries on. Notes already sent in the next window are not sent again. */
+  private changeListenSpeed(now: number): void {
+    const sent = this.listenScheduler.keysWithin(now, now + SCHEDULE_AHEAD_S)
+    try {
+      this.clock.releaseAll()
+    } catch {
+      // the voice may already be torn down
+    }
+    this.songClock.setRate(now, this.bps())
+    const beat = this.songClock.beatAt(now)
+    this.listenScheduler.reset(this.demoNotes, beat, sent)
+    this.metronome.reset(beat + PAST_BEAT)
   }
 
   /** Microphone calibration in ms. null means not calibrated. */
@@ -489,6 +556,7 @@ export class GameEngine {
     this.lastProgress = null
     this.lastScoreText = ''
     this.setScore('Get ready...')
+    if (timed) this.metronome.reset(lap.clock.beatAt(now) - PAST_BEAT)
     if (this.otherNotes === 'play') this.startAccompaniment()
     this.publishExpected()
   }
@@ -518,11 +586,15 @@ export class GameEngine {
     // Listen plays every note in the loop, or the whole song without one. Each is played once.
     this.demoStart = this.loop?.startBeat ?? 0
     this.demoEnd = this.loop?.endBeat ?? songEndBeat(this.song.parts)
-    this.demoNotes = this.notes.filter((n) => n.s >= this.demoStart - BEAT_TOL && n.s < this.demoEnd - BEAT_TOL)
-    this.demoNextIndex = 0
-    this.demoBps = this.bps()
-    this.songClock.reset(this.clock.now(), this.demoStart - COUNTDOWN_BEATS, this.demoBps)
-    this.t = this.demoStart - COUNTDOWN_BEATS
+    this.demoCountIn = countInLength(this.song, this.demoStart, this.bps())
+    this.demoNotes = this.notes
+      .filter((n) => n.s >= this.demoStart - BEAT_TOL && n.s < this.demoEnd - BEAT_TOL)
+      .map((n) => ({ m: n.m, s: n.s, d: n.d, key: n.id }))
+    const now = this.clock.now()
+    this.songClock.reset(now, this.demoStart - this.demoCountIn, this.bps())
+    this.listenScheduler.reset(this.demoNotes, this.demoStart)
+    this.metronome.reset(this.demoStart - this.demoCountIn - PAST_BEAT)
+    this.t = this.demoStart - this.demoCountIn
     this.demoPlaying = true
     this.lastScoreText = ''
     this.setScore('Playing...')
@@ -532,6 +604,7 @@ export class GameEngine {
   stopDemo(message?: string): void {
     if (!this.demoPlaying) return
     this.demoPlaying = false
+    this.clearLamp()
     try {
       this.clock.releaseAll()
     } catch {
@@ -575,6 +648,7 @@ export class GameEngine {
       ? this.tickDemo()
       : new Set([...this.detected, ...this.keyboard.manual])
     if (this.laps.length > 0) this.tickRun(dt)
+    this.updateLamp()
 
     this.staff.draw(this.shown, this.t, this.barBeats)
     this.falling.draw(
@@ -592,25 +666,8 @@ export class GameEngine {
   private tickDemo(): Set<number> {
     const now = this.clock.now()
     this.t = this.songClock.beatAt(now)
-    while (this.demoNextIndex < this.demoNotes.length) {
-      const n = this.demoNotes[this.demoNextIndex]
-      if (!n) break
-      const when = this.songClock.timeOf(n.s)
-      if (when >= now + LOOKAHEAD_SECONDS) break
-      this.demoNextIndex++
-      // A note that runs past the loop's end stops there.
-      const endBeat = Math.min(n.s + n.d, this.demoEnd)
-      try {
-        this.clock.triggerAttackRelease(
-          midiToFrequency(n.m),
-          Math.max((endBeat - n.s) / this.demoBps, 0.12),
-          Math.max(when, now),
-          0.75
-        )
-      } catch {
-        // a failed note must not stop the loop
-      }
-    }
+    this.listenScheduler.tick(now, this.songClock, this.demoEnd)
+    this.tickMetronome(this.songClock, this.demoStart, this.demoCountIn, this.demoEnd, now)
 
     const active = new Set(this.keyboard.manual)
     let done = true
@@ -639,8 +696,9 @@ export class GameEngine {
     }
     this.advanceRun()
     const lap = this.current()
-    if (this.accompanying && lap && lap.mode === 'timed') {
-      this.accompaniment.tick(now, lap.clock, lap.endBeat)
+    if (lap && lap.mode === 'timed') {
+      if (this.accompanying) this.accompaniment.tick(now, lap.clock, lap.endBeat)
+      this.tickMetronome(lap.clock, lap.startBeat, lap.countInBeats, lap.endBeat, now)
     }
     for (const [id, until] of this.provisionalUntil) {
       if (now >= until) this.clearProvisional(id)
@@ -804,6 +862,7 @@ export class GameEngine {
     this.runLapCount++
     this.runTotal += lap.totalNotes
     this.setDisplayed(lap)
+    if (lap.mode === 'timed') this.metronome.reset(lap.clock.beatAt(this.clock.now()) - PAST_BEAT)
     // Accompaniment follows the newest lap's notes and clock.
     if (this.accompanying) this.resetAccompaniment(lap)
   }
@@ -817,6 +876,7 @@ export class GameEngine {
     if (next !== null) {
       this.percent = next
       this.bpm = (this.originalBpm * next) / 100
+      this.emit()
     }
   }
 
@@ -842,7 +902,8 @@ export class GameEngine {
     const first = judged[0]
     if (!first) return null
     const clock = new SongClock()
-    clock.reset(time, startBeat - COUNTDOWN_BEATS, this.bps())
+    const countIn = countInLength(song, startBeat, this.bps())
+    clock.reset(time, startBeat - countIn, this.bps())
     const judgedNotes: JudgedNote[] = judged.map((n) => ({
       id: n.id,
       midi: n.m,
@@ -853,7 +914,7 @@ export class GameEngine {
     const lastTime = clock.timeOf(judged[judged.length - 1]?.s ?? first.s)
     let openTime = firstTime - HIT_WINDOW_S
     // A short count-in would let this lap's window reach back into the last one, so split the gap.
-    if (prev && COUNTDOWN_BEATS / this.bps() < MIN_COUNT_IN_S) {
+    if (prev && countIn / this.bps() < MIN_COUNT_IN_S) {
       openTime = (prev.lastExpected + firstTime) / 2
     }
     return {
@@ -863,6 +924,7 @@ export class GameEngine {
       others,
       judge: new TimedJudge(judgedNotes, index),
       clock,
+      countInBeats: countIn,
       firstBeat: first.s,
       startBeat,
       endBeat,
@@ -901,6 +963,7 @@ export class GameEngine {
       others,
       judge: new WaitJudge(judgedNotes, index),
       clock: new SongClock(),
+      countInBeats: 0,
       firstBeat: first.s,
       startBeat,
       endBeat,
@@ -942,6 +1005,7 @@ export class GameEngine {
   /** The current run's log, shared by its laps. */
   private endRun(completed: boolean): void {
     this.stopAccompaniment()
+    this.clearLamp()
     if (this.laps.length === 0) return
     this.lastLog = this.buildLog(completed)
     this.laps = []
@@ -975,6 +1039,43 @@ export class GameEngine {
     return this.bpm / 60
   }
 
+  /** Clicks, and the beat light, for the pulses due before the next frame. */
+  private tickMetronome(clock: SongClock, startBeat: number, countIn: number, endBeat: number, now: number): void {
+    if (this.metronomeMode === 'off' || !this.song) return
+    this.metronome.tick(now, clock, this.song, startBeat, countIn, endBeat, this.metronomeMode === 'click')
+  }
+
+  /** Lights the beat for the latest pulse, if one is due. Changes the element only when its state changes. */
+  private updateLamp(): void {
+    if (!this.lamp) return
+    const now = this.clock.now()
+    const timed = this.current()?.mode === 'timed'
+    const active = this.metronomeMode !== 'off' && (this.demoPlaying || timed)
+    const pulse = active ? this.metronome.lamp(now) : null
+    this.setLampState(pulse !== null, pulse?.accent === true)
+  }
+
+  private setLampState(on: boolean, accent: boolean): void {
+    const el = this.lamp
+    if (!el || (on === this.lampOn && accent === this.lampAccent)) return
+    this.lampOn = on
+    this.lampAccent = accent
+    el.setAttribute('data-on', String(on))
+    el.setAttribute('data-accent', String(accent))
+  }
+
+  private clearLamp(): void {
+    this.setLampState(false, false)
+  }
+
+  private click(time: number, accent: boolean): void {
+    try {
+      this.clock.click(time, accent)
+    } catch {
+      // a failed click must not stop the lamp
+    }
+  }
+
   /** Recomputes what is drawn, after the notes or the settings change. */
   private refreshShown(): void {
     this.shown = this.otherNotes === 'hide' ? this.notes.filter((n) => n.scored) : this.notes
@@ -1004,7 +1105,7 @@ export class GameEngine {
     }
   }
 
-  private playOther(midi: number, time: number, duration: number): void {
+  private playNote(midi: number, time: number, duration: number): void {
     try {
       this.clock.triggerAttackRelease(midiToFrequency(midi), duration, time, 0.75)
     } catch {
@@ -1071,6 +1172,7 @@ export class GameEngine {
       scoreText: this.lastScoreText,
       diagnostics: this.diagnostics,
       lap: this.current()?.index ?? 0,
+      speed: this.percent,
     }
   }
 }

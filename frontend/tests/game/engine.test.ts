@@ -169,7 +169,7 @@ describe('tempo control', () => {
     })
     mount(engine)
     engine.setSong(SONG)
-    engine.setBpm(60)
+    engine.setSpeed(50) // 60 BPM: half the song's 120
     expect(engine.startDemo()).toBeNull()
 
     // At 60bpm a beat lasts a second: after the 2-beat countdown, t=0.2 at
@@ -181,7 +181,7 @@ describe('tempo control', () => {
     engine.unmount()
   })
 
-  it('stops playback so the new tempo takes effect cleanly', () => {
+  it('keeps listening through a speed change', () => {
     const clock = new FakeClock()
     const driver = makeDriver(clock)
     const engine = new GameEngine({
@@ -193,8 +193,9 @@ describe('tempo control', () => {
     engine.setSong(SONG)
     engine.startDemo()
     expect(engine.getStatus().demoPlaying).toBe(true)
-    engine.setBpm(90)
-    expect(engine.getStatus().demoPlaying).toBe(false)
+    engine.setSpeed(75)
+    expect(engine.getStatus().demoPlaying).toBe(true)
+    expect(engine.getStatus().scoreText).not.toMatch(/Stopped/)
     engine.unmount()
   })
 })

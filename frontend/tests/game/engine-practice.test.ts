@@ -15,7 +15,14 @@ interface SimpleNote {
 
 /** Two-part songs: scored notes are chosen by hand or part. 120 BPM: beat b is played at audio time 1 + b / 2. */
 function partsSong(parts: { name: string; notes: SimpleNote[] }[]): Song {
-  return createSong({ source: 'midi', bpm: 120, bpmTrusted: true, parts })
+  // 2/4: a one-bar count-in is the two beats these timings assume
+  return createSong({
+    source: 'midi',
+    bpm: 120,
+    bpmTrusted: true,
+    meters: [{ beat: 0, numerator: 2, denominator: 4 }],
+    parts,
+  })
 }
 
 function setup(song: Song, mode: 'timed' | 'wait' = 'timed') {

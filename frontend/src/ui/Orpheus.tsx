@@ -18,6 +18,8 @@ import { MicSetupPanel } from './panels/MicSetupPanel'
 import { RhythmPanel } from './panels/RhythmPanel'
 import { PracticeControls } from './controls/PracticeControls'
 import { LoopControls } from './controls/LoopControls'
+import { TempoControls } from './controls/TempoControls'
+import type { MetronomeMode } from '../game/metronome'
 import { DEFAULT_RAMP, rangeFromMeasures } from '../game/loop'
 import './Orpheus.css'
 
@@ -123,6 +125,7 @@ export function Orpheus() {
     scoreText: '',
     diagnostics: EMPTY_DIAGNOSTICS,
     lap: 0,
+    speed: 100,
   })
   const [busy, setBusy] = useState('')
   // Kept apart from `busy`: a conversion or an upload transcription runs for
@@ -144,7 +147,7 @@ export function Orpheus() {
   const [songLoading, setSongLoading] = useState(false)
   const [songError, setSongError] = useState('')
   const [pendingImport, setPendingImport] = useState<ImportedSong | null>(null)
-  const [bpm, setBpm] = useState(initial?.song.bpm ?? 120)
+  const [metronome, setMetronomeState] = useState<MetronomeMode>('visual')
   // Which piano sound is in use: the samples, the synth fallback, or none yet.
   const [voiceKind, setVoiceKind] = useState<'none' | 'piano' | 'synth'>('none')
   const [soundLoading, setSoundLoading] = useState(false)
@@ -274,6 +277,16 @@ export function Orpheus() {
     engine.setMode(mode)
   }, [engine, mode])
 
+  const lampRef = useCallback((el: HTMLElement | null) => engine.setBeatLamp(el), [engine])
+
+  const changeMetronome = useCallback(
+    (next: MetronomeMode) => {
+      setMetronomeState(next)
+      engine.setMetronome(next)
+    },
+    [engine]
+  )
+
   const selectPractice = useCallback(
     (key: string) => {
       const option = practiceOpts.find((o) => o.key === key)
@@ -333,7 +346,6 @@ export function Orpheus() {
   const applySong = useCallback(
     (id: string, song: Song) => {
       engine.setSong(song)
-      setBpm(song.bpm)
       setLoaded({ id, song })
       setSongLoading(false)
     },
@@ -428,9 +440,6 @@ export function Orpheus() {
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [engine, releaseMic])
 
-  useEffect(() => {
-    engine.setBpm(bpm)
-  }, [engine, bpm])
 
   // Size the instrument from the window, not from its own box: measuring the
   // stage's own width/height feeds the answer back into the question and the
@@ -847,17 +856,17 @@ export function Orpheus() {
             ))}
           </select>
         </label>
-        <label className="field">
-          Tempo
-          <input
-            type="range"
-            min={40}
-            max={200}
-            value={bpm}
-            onChange={(e) => setBpm(Number(e.target.value))}
-          />
-          <span className="field-value">{bpm}</span>
-        </label>
+        <TempoControls
+          speed={status.speed}
+          bpm={loaded?.song.bpm ?? 0}
+          bpmTrusted={loaded?.song.bpmTrusted ?? false}
+          metronome={metronome}
+          mode={mode}
+          disabled={loaded === null}
+          lampRef={lampRef}
+          onSpeed={(percent) => engine.setSpeed(percent)}
+          onMetronome={changeMetronome}
+        />
         <label className="field">
           Mode
           <select value={mode} onChange={(e) => changeMode(e.target.value as Mode)}>

@@ -65,7 +65,7 @@ function shownNotes(engine: GameEngine): GameNote[] {
   return (engine as unknown as { notes: GameNote[] }).notes
 }
 
-/** Bar 0 of a 4/4 song: beats 0 to 4. The loop lap is a 1 s count-in and a 2 s bar at 120 BPM. */
+/** Bar 0 of a 4/4 song: beats 0 to 4. At 120 BPM a lap is a 2 s count-in and a 2 s bar, so lap k ends at 4 (k + 1) s, and its beat 0 is at 4 k + 2 s. */
 const BAR_ZERO = { first: 0, last: 0 }
 
 function loopOf(song: Song, first: number, last: number) {
@@ -79,12 +79,12 @@ describe('loops', () => {
     const { clock, driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
     engine.setLoop(loopOf(songOf([{ midi: 60, startBeat: 0, beats: 1 }]), BAR_ZERO.first, BAR_ZERO.last))
     engine.startPlay()
-    at(1.0, clock, driver)
-    engine.handleEvent(strike(60, 1.0))
+    at(2.0, clock, driver)
+    engine.handleEvent(strike(60, 2.0))
     const firstLapNote = shownNotes(engine)[0]
     expect(firstLapNote?.state).toBe(1)
-    // lap 1 starts at 3.0 s
-    at(3.5, clock, driver)
+    // lap 1 starts at 4.0 s
+    at(4.5, clock, driver)
     expect(laps(engine).length).toBeGreaterThanOrEqual(1)
     const next = shownNotes(engine)[0]
     expect(next).not.toBe(firstLapNote)
@@ -99,13 +99,13 @@ describe('loops', () => {
     engine.setLoop(loopOf(song, 0, 0))
     engine.setInputActive(true)
     engine.startPlay()
-    // lap 1 notes at 4.0 s, lap 2 at 7.0 s; both are C4
-    at(3.5, clock, driver)
-    at(6.5, clock, driver)
-    // lap 1's strike arrives 2 s into lap 2 (lap 2 starts at 6.0 s)
-    at(8.0, clock, driver)
-    engine.handleEvent(strike(60, 4.0))
-    engine.handleEvent(strike(60, 7.0))
+    // lap 1's C4 is at 6.0 s and lap 2's at 10.0 s
+    at(4.5, clock, driver)
+    at(8.5, clock, driver)
+    // lap 1's strike arrives 2 s into lap 2 (lap 2 starts at 8.0 s)
+    at(10.0, clock, driver)
+    engine.handleEvent(strike(60, 6.0))
+    engine.handleEvent(strike(60, 10.0))
     expect(engine.getRunLog()?.entries.map((e) => [e.verdict, e.lap])).toEqual([
       ['hit', 1],
       ['hit', 2],
@@ -118,9 +118,9 @@ describe('loops', () => {
     engine.setLoop(loopOf(song, 0, 0))
     engine.setInputActive(true)
     engine.startPlay()
-    at(3.5, clock, driver)
+    at(4.5, clock, driver)
     // detection passes lap 0's end and window: its unplayed note is missed, and lap 1 keeps showing
-    engine.handleProgress(progress(3.5))
+    engine.handleProgress(progress(4.5))
     expect(engine.getRunLog()?.entries.map((e) => [e.verdict, e.lap])).toEqual([['missed', 0]])
     expect(engine.getStatus().playRunning).toBe(true)
     expect(engine.getStatus().lap).toBe(1)
@@ -130,14 +130,14 @@ describe('loops', () => {
     const { clock, driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
     engine.setLoop(loopOf(songOf([{ midi: 60, startBeat: 0, beats: 1 }]), 0, 0))
     engine.startPlay()
-    // 1000 laps: every lap is 3 s, so lap k ends at exactly 3 * (k + 1) s
+    // 1000 laps: every lap is 4 s, so lap k ends at exactly 4 * (k + 1) s
     for (let k = 0; k < 1000; k++) {
-      at(3 * (k + 1) + 0.001 * (k % 3), clock, driver)
+      at(4 * (k + 1) + 0.001 * (k % 3), clock, driver)
     }
     const last = laps(engine).at(-1)
     expect(last?.index).toBe(1000)
-    // The lap that started after lap 999 ends at 3000 s, within 1 microsecond
-    expect(Math.abs((last?.endTime ?? 0) - 3003)).toBeLessThan(1e-6)
+    // The lap that started after lap 999 ends at 4004 s, within 1 microsecond
+    expect(Math.abs((last?.endTime ?? 0) - 4004)).toBeLessThan(1e-6)
   })
 
   it('recovers from missed lap boundaries', () => {
@@ -145,15 +145,15 @@ describe('loops', () => {
     const { clock, driver, engine } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
     engine.setLoop(loopOf(song, 0, 0))
     engine.startPlay()
-    // five lap ends in one frame: all are created
-    at(18.1, clock, driver)
+    // six lap ends in one frame (at 4, 8, ... 24 s): all are created
+    at(24.1, clock, driver)
     expect(engine.getStatus().playRunning).toBe(true)
     expect(engine.getStatus().lap).toBe(6)
     // more than 20 lap ends in one frame: the run stops with a message
     const again = setup([{ midi: 60, startBeat: 0, beats: 1 }])
     again.engine.setLoop(loopOf(song, 0, 0))
     again.engine.startPlay()
-    at(75.1, again.clock, again.driver)
+    at(84.1, again.clock, again.driver)
     expect(again.engine.getStatus().playRunning).toBe(false)
     expect(again.engine.getStatus().scoreText).toBe(
       'Practice stopped after a long pause. Press Play to start again.'
@@ -178,20 +178,20 @@ describe('loops', () => {
     const song = songOf(notes)
     const { clock, driver, engine } = setup(notes)
     engine.setLoop(loopOf(song, 0, 0), { cleanLaps: 1, stepPercent: 5, maxPercent: 100 })
-    engine.setBpm(60) // 50%: bps 1, so a lap is 6 s and lap 0's note is at 2 s
+    engine.setSpeed(50) // bps 1: a 4 s count-in and a 4 s bar, so lap 0's note is at 4 s and it ends at 8 s
     engine.setInputActive(true)
     engine.startPlay()
-    engine.handleEvent(strike(60, 2.0))
-    at(6.5, clock, driver) // lap 1 starts at 6 s, at 50%
+    engine.handleEvent(strike(60, 4.0))
+    at(8.5, clock, driver) // lap 1 starts at 8 s, at 50%
     const lap1End = laps(engine).at(-1)?.endTime
-    expect(lap1End).toBeCloseTo(12, 6)
+    expect(lap1End).toBeCloseTo(16, 6)
     // lap 0 is clean and finishes now: 55% applies to the next lap that has not started yet
-    engine.handleProgress(progress(6.5))
+    engine.handleProgress(progress(8.5))
     expect(laps(engine).map((l) => l.index)).toEqual([1])
-    expect(laps(engine)[0]?.endTime).toBeCloseTo(12, 6)
-    at(12.5, clock, driver) // lap 2 starts at 12 s, at 55%: its count-in and bar are 6 / 1.1 s
+    expect(laps(engine)[0]?.endTime).toBeCloseTo(16, 6)
+    at(16.5, clock, driver) // lap 2 starts at 16 s, at 55%: its count-in and bar are 8 / 1.1 s
     expect(laps(engine).at(-1)?.index).toBe(2)
-    expect(laps(engine).at(-1)?.endTime).toBeCloseTo(12 + 6 / 1.1, 6)
+    expect(laps(engine).at(-1)?.endTime).toBeCloseTo(16 + 8 / 1.1, 6)
   })
 
   it('loops wait mode without reusing a strike', () => {
@@ -221,8 +221,8 @@ describe('loops', () => {
     engine.setLoop(loopOf(song, 0, 0))
     engine.setInputActive(true)
     engine.startPlay()
-    at(3.5, clock, driver)
-    at(6.5, clock, driver)
+    at(4.5, clock, driver)
+    at(8.5, clock, driver)
     const ends: RunLog[] = []
     engine.onRunEnd((log) => ends.push(log))
     engine.stopPlay()
@@ -257,6 +257,9 @@ describe('loops', () => {
     const { clock, driver, engine } = setup(notes)
     engine.setLoop(loopOf(song, 1, 1))
     expect(engine.startDemo()).toBeNull()
+    // the notes are reached in turn, as they would be in a real frame sequence
+    at(1.9, clock, driver)
+    at(2.8, clock, driver)
     at(20, clock, driver)
     const freqs = clock.played.map((p) => Math.round(p.freq))
     expect(freqs).toEqual([Math.round(midiToFrequency(64)), Math.round(midiToFrequency(67))])
@@ -266,7 +269,7 @@ describe('loops', () => {
   })
 
   it('keeps feedback and expected notes in the right lap', () => {
-    // beat 3.6 is at 2.8 s; lap 1 starts at 3.0 s, so its window reaches back to lap 0's last note
+    // beat 3.6 is at 3.8 s; lap 1 starts at 4.0 s, so its window reaches back to lap 0's last note
     const notes = [
       { midi: 60, startBeat: 0, beats: 1 },
       { midi: 62, startBeat: 3.6, beats: 0.4 },
@@ -277,7 +280,7 @@ describe('loops', () => {
     engine.onExpected((midis) => seen.push([...midis]))
     engine.setLoop(loopOf(song, 0, 0))
     engine.startPlay()
-    at(3.05, clock, driver)
+    at(4.05, clock, driver)
     expect(seen.at(-1)).toEqual([62])
   })
 })
