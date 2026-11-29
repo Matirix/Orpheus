@@ -155,6 +155,7 @@ def test_failed_reanalysis_changes_nothing(song, monkeypatch, failure):
     leftover = song / ".analysis-00000000" / "keep"
     leftover.parent.mkdir()
     leftover.write_bytes(b"not ours")
+
     def fail_download(url: str, out_dir: Path):
         raise RuntimeError("The download failed.")
 

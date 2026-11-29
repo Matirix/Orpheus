@@ -47,6 +47,12 @@ _PROLOG = re.compile(
     r"<score-partwise[\s/>]",
     re.DOTALL,
 )
+# The markup that can hide a declaration: a comment, a CDATA section or a
+# processing instruction. An unterminated one runs to the end of the text.
+_SPECIAL = re.compile(
+    r"<!--.*?(?:-->|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)",
+    re.DOTALL,
+)
 
 
 def _title_of(path: Path, meta: dict[str, Any]) -> str:
@@ -190,25 +196,19 @@ def validate_score(content: bytes) -> bool:
         return False
     if "\x00" in text:
         return False
-    # Comments are removed from this copy only; the stored bytes are unchanged.
-    checked = _without_comments(text)
-    if re.search(r"<!ENTITY", checked, re.IGNORECASE):
+    # Only copies are changed here; the stored bytes are untouched.
+    # A declaration is refused outside CDATA, even inside a comment or a processing instruction.
+    outside_cdata = _SPECIAL.sub(lambda m: _drop(m, "<![CDATA["), text)
+    if re.search(r"<!ENTITY", outside_cdata, re.IGNORECASE):
         return False
-    return _PROLOG.match(checked) is not None
+    # The prolog may hold comments and processing instructions, but nothing else.
+    prolog = _SPECIAL.sub(lambda m: _drop(m, "<!--"), text)
+    return _PROLOG.match(prolog) is not None
 
 
-def _without_comments(text: str) -> str:
-    """The text with every XML comment removed; an unclosed one runs to the end."""
-    kept: list[str] = []
-    pos = 0
-    while (start := text.find("<!--", pos)) >= 0:
-        kept.append(text[pos:start])
-        end = text.find("-->", start + 4)
-        if end < 0:
-            return "".join(kept)
-        pos = end + 3
-    kept.append(text[pos:])
-    return "".join(kept)
+def _drop(match: re.Match[str], prefix: str) -> str:
+    """The matched markup, or nothing if it starts with `prefix`."""
+    return "" if match.group().startswith(prefix) else match.group()
 
 
 def _decode(content: bytes) -> str:

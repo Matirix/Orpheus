@@ -5,8 +5,7 @@ from pathlib import Path
 import pytest
 
 from backend.app import jobs, main, store
-from backend.app.rhythm import api
-from backend.app.rhythm import service
+from backend.app.rhythm import api, service
 from backend.app.rhythm.midi_io import read_notes
 from backend.app.rhythm.types import BeatTrack, Corrections
 from backend.tests.asgi import request
