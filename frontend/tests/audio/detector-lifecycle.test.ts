@@ -446,6 +446,48 @@ describe('detector lifecycle', () => {
     expect(samples?.at(-1)).toBeCloseTo(0.5)
   })
 
+  it("waits for a stopped run's model call", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Like PitchModel: one call at a time. A call cannot be cancelled.
+    let busy = false
+    const finishers: (() => void)[] = []
+    const model = {
+      load: vi.fn(async () => {}),
+      run: vi.fn((): Promise<ModelOutput> => {
+        if (busy) {
+          return Promise.reject(
+            new Error('A model run is already in progress.')
+          )
+        }
+        busy = true
+        return new Promise<ModelOutput>((resolve) => {
+          finishers.push(() => {
+            busy = false
+            resolve(silentOutput())
+          })
+        })
+      }),
+      dispose: vi.fn(),
+    }
+    const detector = makeDetector(asModel(model))
+    const interrupted = vi.fn()
+    detector.onInterrupted(interrupted)
+
+    await startDetector(detector, context)
+    expect(model.run).toHaveBeenCalledTimes(1)
+    detector.stop()
+    await startDetector(detector, context)
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(interrupted).not.toHaveBeenCalled()
+    expect(model.run).toHaveBeenCalledTimes(1)
+
+    finishers[0]?.()
+    await flush()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(model.run).toHaveBeenCalledTimes(2)
+  })
+
   it('stops the earlier run when start is called again', async () => {
     const detector = makeDetector()
     await startDetector(detector, context)

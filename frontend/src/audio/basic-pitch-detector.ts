@@ -114,6 +114,8 @@ export class BasicPitchDetector implements NoteDetector {
   private readonly interruptedCbs = new Set<(reason: string) => void>()
   private readonly model: PitchModel
   private capture: Capture | null = null
+  /** The model call in progress. It can belong to a run that has already stopped. */
+  private modelCall: Promise<ModelOutput> | null = null
   private runId = 0
   private failedPasses = 0
   private chunkCount = 0
@@ -269,6 +271,10 @@ export class BasicPitchDetector implements NoteDetector {
   private async pass(id: number): Promise<void> {
     const capture = this.capture
     if (this.runId !== id || !capture) return
+    if (this.modelCall) {
+      await this.modelCall.catch(() => {})
+      if (this.runId !== id) return
+    }
 
     // One snapshot per pass, so its samples and times match.
     const snap = capture.buffer.snapshot()
@@ -296,8 +302,10 @@ export class BasicPitchDetector implements NoteDetector {
     const epoch = capture.epoch
     const t0 = performance.now()
     let output: ModelOutput
+    const call = this.model.run(snap.samples)
+    this.modelCall = call
     try {
-      output = await this.model.run(snap.samples)
+      output = await call
     } catch (err) {
       if (this.runId !== id) return
       console.error(err)
@@ -308,6 +316,8 @@ export class BasicPitchDetector implements NoteDetector {
       }
       setTimeout(() => void this.pass(id), RETRY_MS)
       return
+    } finally {
+      if (this.modelCall === call) this.modelCall = null
     }
     if (this.runId !== id) return
     if (capture.epoch !== epoch) {
