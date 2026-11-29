@@ -42,6 +42,8 @@ const DETECTION_STOPPED =
 const CONFIRM_WINDOW_S = 0.15
 /** How much Basic Pitch onset history is kept for that check. */
 const ONSET_MEMORY_S = 1
+/** Provisional feedback is unreliable above this sample rate, so only Basic Pitch runs there. */
+const EXPECTED_MAX_RATE = 48000
 
 /** One microphone run. Only the current run (matching runId) may do anything. */
 interface Capture {
@@ -257,6 +259,7 @@ export class BasicPitchDetector implements NoteDetector {
 
   /** Loads the expected-note worklet on the same microphone. A failure is logged once and otherwise ignored. */
   private async startExpected(capture: Capture): Promise<void> {
+    if (capture.ctx.sampleRate > EXPECTED_MAX_RATE) return
     const id = capture.id
     try {
       await capture.ctx.audioWorklet.addModule(expectedWorkletUrl)

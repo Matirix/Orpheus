@@ -294,6 +294,37 @@ describe('expected-note detection in the detector', () => {
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    [22050, true],
+    [44100, true],
+    [48000, true],
+    [88200, false],
+    [96000, false],
+  ])(
+    'provisional feedback at %i Hz: expected worklet loaded is %s',
+    async (rate, loads) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      FakeWorkletNode.instances = []
+      context = new FakeContext()
+      context.sampleRate = rate
+      const detector = makeDetector(markerModel())
+      detector.setExpected([MIDI])
+      await startDetector(detector)
+
+      const loadedExpected = context.audioWorklet.addModule.mock.calls.some(
+        ([url]) => String(url).includes(EXPECTED_URL_PART)
+      )
+      expect(captureNode()).toBeDefined()
+      if (loads) {
+        expect(expectedNode()).toBeDefined()
+      } else {
+        expect(expectedNode()).toBeUndefined()
+        expect(loadedExpected).toBe(false)
+        expect(warn).not.toHaveBeenCalled()
+      }
+    }
+  )
+
   it('cleans up expected-note detection', async () => {
     const detector = makeDetector(markerModel())
     const events = vi.fn()
