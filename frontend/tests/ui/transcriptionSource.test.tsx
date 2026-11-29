@@ -27,7 +27,9 @@ describe('a converted song', () => {
     const bytes = new Uint8Array(midiBytes())
     stubFetch(songServer().handle, (input, init) => {
       const path = String(input).replace(/^https?:\/\/[^/]+/, '').split('?')[0]
-      if (path === '/api/jobs' && (init?.method ?? 'GET') === 'POST') return json({ id: 'job1' })
+      const method = init?.method ?? 'GET'
+      if (path === '/api/jobs' && method === 'POST') return json({ id: 'job1' })
+      if (path === '/api/transcribe' && method === 'POST') return json({ id: 'job1' })
       if (path === '/api/jobs/job1/midi') return new Response(bytes)
       if (path === '/api/jobs/job1') return json({ status: 'done', message: 'Done', title: 'Tune' })
       return null
@@ -45,6 +47,18 @@ describe('a converted song', () => {
       target: { value: 'https://youtu.be/dQw4w9WgXcQ' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Convert' }))
+    await waitFor(() => expect(screen.getByText('Loaded "Tune"')).toBeTruthy())
+
+    expect(parseMidi).toHaveBeenCalledWith(expect.any(ArrayBuffer), 'transcription')
+    const result = await vi.mocked(parseMidi).mock.results[0]?.value
+    expect(result?.source).toBe('transcription')
+    expect(result?.bpmTrusted).toBe(false)
+  })
+
+  it('is parsed as a transcription when it is an uploaded recording', async () => {
+    render(<Orpheus />)
+    const recording = new File([new Uint8Array([1, 2, 3])], 'take.wav', { type: 'audio/wav' })
+    fireEvent.change(screen.getByLabelText('Load file'), { target: { files: [recording] } })
     await waitFor(() => expect(screen.getByText('Loaded "Tune"')).toBeTruthy())
 
     expect(parseMidi).toHaveBeenCalledWith(expect.any(ArrayBuffer), 'transcription')
