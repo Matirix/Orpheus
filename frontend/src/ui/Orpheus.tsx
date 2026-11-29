@@ -4,7 +4,7 @@ import { convertYouTubeToMidi } from '../api/youtube'
 import { GameEngine, type EngineStatus } from '../game/engine'
 import { ToneAudioClock } from '../playback/clock'
 import { loadVoice } from '../playback/sampler'
-import type { NoteDetector } from '../audio/detector'
+import { EMPTY_DIAGNOSTICS, type NoteDetector } from '../audio/detector'
 import { BUILTIN_SONGS } from '../songs/builtin'
 import { library, songName } from '../songs/library'
 import { parseMidi } from '../songs/midi'
@@ -18,16 +18,6 @@ import './Orpheus.css'
 function createEnginePair(): { clock: ToneAudioClock; engine: GameEngine } {
   const clock = new ToneAudioClock()
   return { clock, engine: new GameEngine({ clock }) }
-}
-
-const EMPTY_DIAGNOSTICS = {
-  ctxState: 'closed',
-  ctxSampleRate: 0,
-  chunkCount: 0,
-  inputLevel: 0,
-  gate: 0,
-  peakProb: 0,
-  inferenceMs: 0,
 }
 
 /**
