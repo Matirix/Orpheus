@@ -5,6 +5,8 @@ import type { Judge, JudgedNote, NoteState, VerdictEntry } from './judge'
 export const CHORD_ROLL_S = 3
 export const REPEAT_GUARD_S = 0.08 // [tune] 0.06..0.1
 export const GROUP_EPSILON_BEATS = 1e-3
+/** A strike of a pitch the group just completed, this soon after, is a replay of that key. */
+export const REPLAY_GUARD_S = 0.15
 
 interface Pending {
   readonly id: string
@@ -36,6 +38,8 @@ export class WaitJudge implements Judge {
   /** Accepted chord pitches from the last second, for the harmonic check. */
   private recent: PlayedPitch[] = []
   private newest = -Infinity
+  /** The strike that completed the last group, and the pitches of that group. */
+  private completed: { time: number; pitches: readonly number[] } | null = null
 
   constructor(notes: readonly JudgedNote[], lap: number, chordRollSeconds: number = CHORD_ROLL_S) {
     this.lap = lap
@@ -71,6 +75,14 @@ export class WaitJudge implements Judge {
     if (event.provisional || this.done) return []
     this.newest = Math.max(this.newest, event.time)
     this.recent = this.recent.filter((r) => r.time >= this.newest - 1)
+    // a key that is still sounding from the group just completed is not the next note
+    if (
+      this.completed &&
+      Math.abs(event.time - this.completed.time) < REPLAY_GUARD_S - 1e-9 &&
+      this.completed.pitches.includes(event.midi)
+    ) {
+      return []
+    }
     // a double detection of one strike must not play the next repeated note
     if (this.accepted.some((a) => a.midi === event.midi && Math.abs(a.time - event.time) < REPEAT_GUARD_S - 1e-9)) {
       return []
@@ -96,6 +108,7 @@ export class WaitJudge implements Judge {
       if (this.saved.size < group.pitches.length) return []
       this.current++
       this.saved = new Map()
+      this.completed = { time: event.time, pitches: group.pitches }
       return group.notes.map((n) => ({
         verdict: 'hit',
         midi: n.midi,

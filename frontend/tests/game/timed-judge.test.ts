@@ -122,3 +122,34 @@ describe('TimedJudge window edges', () => {
     }
   })
 })
+
+describe('TimedJudge copies of one key', () => {
+  it('judges both hands playing the same key with one strike', () => {
+    const judge = new TimedJudge(
+      [
+        { id: 'right', midi: 60, startBeat: 0, expectedTime: 1 },
+        { id: 'left', midi: 60, startBeat: 0, expectedTime: 1 },
+      ],
+      0
+    )
+    const entries = judge.onEvent({ midi: 60, time: 1.02, confidence: 0.9, source: 'mic', provisional: false }, 0)
+    expect(entries.map((e) => [e.noteId, e.verdict, e.offsetMs]).sort()).toEqual([
+      ['left', 'hit', 20],
+      ['right', 'hit', 20],
+    ])
+    expect(judge.advance(5)).toEqual([])
+    expect(judge.done).toBe(true)
+  })
+
+  it('does not merge copies that start apart', () => {
+    const judge = new TimedJudge(
+      [
+        { id: 'a', midi: 60, startBeat: 0, expectedTime: 1 },
+        { id: 'b', midi: 60, startBeat: 2, expectedTime: 2 },
+      ],
+      0
+    )
+    expect(judge.onEvent({ midi: 60, time: 1, confidence: 0.9, source: 'mic', provisional: false }, 0)).toHaveLength(1)
+    expect(judge.done).toBe(false)
+  })
+})

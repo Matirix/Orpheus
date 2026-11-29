@@ -46,7 +46,8 @@ describe('WaitJudge', () => {
     const judge = new WaitJudge([note('a', 60, 0), note('b', 60, 1)], 0)
     expect(judge.onEvent(strike(60, 0), 0)).toHaveLength(1)
     expect(judge.targetBeat).toBe(1)
-    expect(judge.onEvent(strike(60, 0.1), 1)[0]?.noteId).toBe('b')
+    // a repeat within 0.15 s of the completing strike is a replay of the key (see REPLAY_GUARD_S)
+    expect(judge.onEvent(strike(60, 0.15), 1)[0]?.noteId).toBe('b')
     expect(judge.done).toBe(true)
   })
 
@@ -169,5 +170,26 @@ describe('WaitJudge grouping and guards', () => {
     const apart = new WaitJudge([note('a', 60, 0), note('b', 64, 0.002)], 0)
     expect(apart.onEvent(strike(60), 0)).toHaveLength(1)
     expect(apart.targetBeat).toBe(0.002)
+  })
+})
+
+describe('WaitJudge replayed keys', () => {
+  // C4 completes the first group at t=1. The next group also needs C4.
+  function judge() {
+    return new WaitJudge([note('a', 60, 0), note('b', 60, 1)], 0)
+  }
+
+  it('ignores a replay of the completed key just before 0.15 s', () => {
+    const j = judge()
+    expect(j.onEvent(strike(60, 1), 0)[0]?.noteId).toBe('a')
+    expect(j.onEvent(strike(60, 1.149), 1)).toEqual([])
+    expect(j.targetBeat).toBe(1)
+  })
+
+  it('counts the same key once it is 0.15 s after completion', () => {
+    const j = judge()
+    j.onEvent(strike(60, 1), 0)
+    expect(j.onEvent(strike(60, 1.15), 1)[0]?.noteId).toBe('b')
+    expect(j.done).toBe(true)
   })
 })
