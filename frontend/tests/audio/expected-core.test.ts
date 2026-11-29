@@ -352,10 +352,7 @@ describe('expected-note core', () => {
 
     expect(hits.map((h) => h.midi)).toEqual([60])
     expect(expectedList(core)).toEqual([60])
-  })
 
-  it('does not reuse history across a jump in frames', () => {
-    const rate = 44100
     // Forward by one second, and backward by 0.1 s, as if the clock went wrong.
     for (const jump of [rate, -4410]) {
       const core = new ExpectedNoteCore(rate)
