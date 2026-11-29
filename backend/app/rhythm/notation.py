@@ -310,7 +310,8 @@ def notate(quantized: Quantized, grid: BeatGrid) -> DraftScore:
         replace(n, start=n.start - origin, release=n.release - origin) for n in quantized.notes
     ]
 
-    lines: dict[tuple[str, int], list[ScoreNote]] = {}
+    # Both main voices always exist, so a silent hand still gets its measure rests.
+    lines: dict[tuple[str, int], list[ScoreNote]] = {("left", 1): [], ("right", 1): []}
     for note in notes:
         lines.setdefault((note.hand, note.voice), []).append(note)
 

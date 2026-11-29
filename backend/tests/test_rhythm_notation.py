@@ -119,7 +119,7 @@ def test_writes_common_note_values():
 
     # A note from 0 to 192 crosses the barline at 96: two whole notes tied together.
     score = notation.notate(Quantized([_note(0, 0, 150)], frozenset(), 0), _grid())
-    first, second = score.voices[0].symbols
+    first, second = next(v for v in score.voices if v.hand == "right").symbols
     assert [s.type for s in (first, second)] == ["whole", "whole"]
     assert [p.symbol_id for p in first.pitches] == ["n0"]
     assert [p.symbol_id for p in second.pitches] == ["n0t1"]
@@ -132,7 +132,7 @@ def test_uses_next_onsets_and_clear_releases():
     # note from beat 2 would cross the middle of the 4/4 bar, so it is tied: 24 + 12.
     notes = [_note(0, 0, 22), _note(1, 24, 60)]
     score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
-    symbols = score.voices[0].symbols
+    symbols = next(v for v in score.voices if v.hand == "right").symbols
 
     assert [(s.start, s.duration, bool(s.pitches)) for s in symbols] == [
         (0, 24, True),

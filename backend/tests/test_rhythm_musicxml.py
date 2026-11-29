@@ -1,8 +1,17 @@
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from backend.app.rhythm.musicxml import write_musicxml
-from backend.app.rhythm.notation import DraftScore, Symbol, SymbolPitch, Timeline, VoiceLine
-from backend.app.rhythm.types import Meter
+from backend.app.rhythm.notation import (
+    DraftScore,
+    Symbol,
+    SymbolPitch,
+    Timeline,
+    VoiceLine,
+    notate,
+)
+from backend.app.rhythm.types import BeatGrid, Meter, PerfNote, Quantized, ScoreNote
 
 CHILD_ORDER = [
     "chord",
@@ -183,3 +192,28 @@ def test_rests_carry_tuplet_marks():
     for n in marked:
         assert n.find("notations") is n[-1]
     assert marked[0].get("id") == "r1v1i0" and marked[1].get("id") == "r1v1i2"
+
+
+@pytest.mark.parametrize(("hand", "silent_staff"), [("right", "2"), ("left", "1")])
+def test_a_silent_hand_gets_measure_rests(hand, silent_staff):
+    grid = BeatGrid(
+        times=tuple(i * 0.5 for i in range(80)),
+        bar_offset=0,
+        meter=Meter(4, 4),
+        meter_confident=True,
+        median_interval=0.5,
+    )
+    notes = [
+        ScoreNote(PerfNote(i, 0.0, 0.1, midi, 80), start, start + 24, hand, 1)
+        for i, (midi, start) in enumerate([(60, 0), (64, 24), (67, 48), (72, 72)])
+    ]
+    draft = notate(Quantized(notes, frozenset(), 0), grid)
+    root = ET.fromstring(write_musicxml(draft))
+
+    measures = root.findall("part/measure")
+    assert len(measures) == draft.bars
+    for measure in measures:
+        silent = [n for n in measure.findall("note") if n.findtext("staff") == silent_staff]
+        assert len(silent) == 1
+        assert silent[0].find("rest").get("measure") == "yes"
+        assert silent[0].findtext("duration") == "96"
