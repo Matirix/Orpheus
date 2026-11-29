@@ -197,6 +197,11 @@ describe('expected-note detection in the detector', () => {
     const count = node?.port.postMessage.mock.calls.length
     detector.setSettings({ onsetThreshold: 0.6 })
     expect(node?.port.postMessage.mock.calls.length).toBe(count)
+
+    // Both worklets must hear the same microphone.
+    const source = context.createMediaStreamSource.mock.results[0]?.value
+    expect(source?.connect).toHaveBeenCalledWith(captureNode())
+    expect(source?.connect).toHaveBeenCalledWith(node)
   })
 
   it('keeps provisional events separate', async () => {
@@ -225,9 +230,23 @@ describe('expected-note detection in the detector', () => {
     ])
     expect(progress.mock.calls.length).toBe(progressBefore)
     expect(notes.mock.calls.length).toBe(notesBefore)
+
+    // 0.1 s after the first hit: a provisional hit must not count as a confirmed onset.
+    hit(MIDI, 0.3, 0.7)
+    expect(events.slice(1)).toEqual([
+      {
+        midi: MIDI,
+        time: 0.3,
+        confidence: 0.7,
+        source: 'expected',
+        provisional: true,
+      },
+    ])
+    expect(progress.mock.calls.length).toBe(progressBefore)
+    expect(notes.mock.calls.length).toBe(notesBefore)
   })
 
-  it('drops stale, unexpected and duplicate hits', async () => {
+  it('drops stale and duplicate hits', async () => {
     const model = markerModel()
     const detector = makeDetector(model)
     const events: NoteOnEvent[] = []
@@ -334,6 +353,7 @@ describe('expected-note detection in the detector', () => {
 
     const node = expectedNode()
     const handler = node?.port.onmessage
+    const capture = captureNode()
     detector.stop()
 
     expect(node?.port.postMessage).toHaveBeenLastCalledWith({
@@ -342,11 +362,37 @@ describe('expected-note detection in the detector', () => {
     })
     expect(node?.port.onmessage).toBeNull()
     expect(node?.disconnect).toHaveBeenCalled()
+    expect(capture?.disconnect).toHaveBeenCalled()
+    expect(capture?.port.onmessage).toBeNull()
 
     // A message that was already queued when stop() ran must not reach listeners.
     handler?.({
       data: { type: 'hit', midi: MIDI, frame: 4410, confidence: 0.8 },
     } as MessageEvent)
     expect(events).not.toHaveBeenCalled()
+  })
+
+  it('does not create the worklet if Stop comes first', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let release!: () => void
+    const loading = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    context.audioWorklet.addModule.mockImplementation(async (url: unknown) => {
+      if (String(url).includes(EXPECTED_URL_PART)) await loading
+    })
+    const detector = makeDetector(markerModel())
+    detector.setExpected([MIDI])
+    await startDetector(detector)
+    expect(context.audioWorklet.addModule).toHaveBeenCalledWith(
+      expect.stringContaining(EXPECTED_URL_PART)
+    )
+
+    detector.stop()
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(expectedNode()).toBeUndefined()
+    expect(warn).not.toHaveBeenCalled()
   })
 })
