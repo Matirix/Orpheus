@@ -308,16 +308,16 @@ def start_reanalyze(song_id: str) -> str:
                 "persist": False,
             },
         )
-    _start_worker(song_id, _reanalyze, (song_id, folder, url), folder)
+    temp = folder / f".analysis-{uuid.uuid4().hex[:8]}"
+    _start_worker(song_id, _reanalyze, (song_id, folder, temp, url), temp)
     return song_id
 
 
-def _reanalyze(song_id: str, folder: Path, url: str) -> None:
+def _reanalyze(song_id: str, folder: Path, temp: Path, url: str) -> None:
     """Find the beats again. Only a success changes the song's saved files."""
     job = get_job(song_id) or {}
     start = job.get("start") or 0
     end = job.get("end") or 0
-    temp = folder / f".analysis-{uuid.uuid4().hex[:8]}"
     try:
         temp.mkdir()
         _update(song_id, status="running", message="Downloading audio...")

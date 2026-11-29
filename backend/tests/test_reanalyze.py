@@ -218,3 +218,19 @@ def test_reanalysis_conflicts(song, monkeypatch, case, status, detail):
 
     assert got[0] == status
     assert json.loads(got[2]) == {"detail": detail}
+
+
+def test_failed_start_keeps_the_song_folder(song, monkeypatch):
+    (song / "keep.mp3").write_bytes(b"audio")
+    before = _snapshot(song)
+
+    def no_threads(*args, **kwargs):
+        raise RuntimeError("no threads left")
+
+    monkeypatch.setattr(jobs.threading, "Thread", no_threads)
+
+    with pytest.raises(RuntimeError):
+        jobs.start_reanalyze(SONG)
+
+    assert _snapshot(song) == before
+    assert jobs.get_job(SONG)["status"] == "error"
