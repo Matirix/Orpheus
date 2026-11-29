@@ -1,9 +1,18 @@
 import * as tf from '@tensorflow/tfjs'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { BasicPitchDetector } from '../../src/audio/basic-pitch-detector'
 import {
   MODEL_FRAMES,
   MODEL_PITCHES,
+  MODEL_WINDOW,
   PitchModel,
   type ModelOutput,
 } from '../../src/audio/pitch-model'
@@ -31,13 +40,15 @@ class FakeTarget {
 class FakeTrack extends FakeTarget {
   label = 'Test microphone'
   settings: Record<string, unknown> | undefined = { echoCancellation: false }
-  getSettings: (() => Record<string, unknown>) | undefined = () => this.settings ?? {}
+  getSettings: (() => Record<string, unknown>) | undefined = () =>
+    this.settings ?? {}
   readonly stop = vi.fn()
 }
 
 class FakeContext extends FakeTarget {
   state = 'running'
   sampleRate = 22050
+  currentTime = 0
   baseLatency: number | undefined = 0.01
   outputLatency: number | undefined = 0.02
   readonly resume = vi.fn(async () => {
@@ -56,10 +67,14 @@ class FakeContext extends FakeTarget {
 
 class FakeWorkletNode {
   static instances: FakeWorkletNode[] = []
-  readonly port: { onmessage: ((e: MessageEvent) => void) | null } = { onmessage: null }
+  readonly name: string
+  readonly port: { onmessage: ((e: MessageEvent) => void) | null } = {
+    onmessage: null,
+  }
   readonly disconnect = vi.fn()
 
-  constructor() {
+  constructor(_ctx: unknown, name: string) {
+    this.name = name
     FakeWorkletNode.instances.push(this)
   }
 }
@@ -72,7 +87,10 @@ interface FakeStream {
 const FRAME_COUNT = MODEL_FRAMES * MODEL_PITCHES
 
 function silentOutput(): ModelOutput {
-  return { frames: new Float32Array(FRAME_COUNT), onsets: new Float32Array(FRAME_COUNT) }
+  return {
+    frames: new Float32Array(FRAME_COUNT),
+    onsets: new Float32Array(FRAME_COUNT),
+  }
 }
 
 /** One lit key in frame 169, which the balanced speed reads. */
@@ -114,27 +132,45 @@ let context: FakeContext
 let nextContext: FakeContext
 let detectors: BasicPitchDetector[]
 
-function makeDetector(model: PitchModel = asModel(fakeModel())): BasicPitchDetector {
+function makeDetector(
+  model: PitchModel = asModel(fakeModel())
+): BasicPitchDetector {
   const detector = new BasicPitchDetector(model)
   detectors.push(detector)
   return detector
 }
 
-/** Feeds loud microphone audio. Call it after the node exists, before the first pass reads it. */
-function feedLoud(value = 0.5, chunks = 40): void {
+/** Next context frame for fake capture batches. */
+let nextFrame = 0
+
+/**
+ * Feeds ten loud 512-sample batches, as the worklet would. Call it after the node exists,
+ * before the first pass reads the audio.
+ */
+function feedLoud(value = 0.5, batches = 10): void {
   const node = FakeWorkletNode.instances.at(-1)
-  for (let i = 0; i < chunks; i++) {
-    node?.port.onmessage?.({ data: new Float32Array(128).fill(value) } as MessageEvent)
+  for (let i = 0; i < batches; i++) {
+    const data = {
+      frame: nextFrame,
+      samples: new Float32Array(512).fill(value),
+    }
+    nextFrame += 512
+    node?.port.onmessage?.({ data } as MessageEvent)
   }
 }
 
 /** Starts with a fake context and loud audio. Returns the promise from start(). */
-function startDetector(detector: BasicPitchDetector, audio?: FakeContext): Promise<void> {
+function startDetector(
+  detector: BasicPitchDetector,
+  audio?: FakeContext
+): Promise<void> {
   const off = detector.onStarted(() => {
     feedLoud()
     off()
   })
-  return audio ? detector.start(audio as unknown as AudioContext) : detector.start()
+  return audio
+    ? detector.start(audio as unknown as AudioContext)
+    : detector.start()
 }
 
 beforeEach(() => {
@@ -146,6 +182,7 @@ beforeEach(() => {
   getUserMedia = vi.fn(async () => stream)
   context = new FakeContext()
   nextContext = context
+  nextFrame = 0
   vi.stubGlobal('AudioWorkletNode', FakeWorkletNode)
   vi.stubGlobal(
     'AudioContext',
@@ -156,7 +193,10 @@ beforeEach(() => {
     }
   )
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
-  Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() })
+  Object.assign(URL, {
+    createObjectURL: vi.fn(() => 'blob:test'),
+    revokeObjectURL: vi.fn(),
+  })
 })
 
 afterEach(() => {
@@ -190,7 +230,9 @@ describe('detector lifecycle', () => {
     const granted = deferred<FakeStream>()
     getUserMedia.mockReturnValueOnce(granted.promise)
 
-    const starting = startDetector(detector, context).catch((err: unknown) => err)
+    const starting = startDetector(detector, context).catch(
+      (err: unknown) => err
+    )
     await flush()
     expect(getUserMedia).toHaveBeenCalledTimes(1)
     detector.stop()
@@ -283,7 +325,9 @@ describe('detector lifecycle', () => {
     context.state = 'suspended'
     context.emit('statechange')
 
-    expect(interrupted).toHaveBeenCalledWith('Audio was interrupted. Press Play to start again.')
+    expect(interrupted).toHaveBeenCalledWith(
+      'Audio was interrupted. Press Play to start again.'
+    )
   })
 
   it('reports nothing for a user stop', async () => {
@@ -339,7 +383,11 @@ describe('detector lifecycle', () => {
 
   it('reports unknown capture settings without failing', async () => {
     track.label = ''
-    track.settings = { deviceId: 'device-1', groupId: 'group-1', echoCancellation: false }
+    track.settings = {
+      deviceId: 'device-1',
+      groupId: 'group-1',
+      echoCancellation: false,
+    }
     track.getSettings = undefined
     context.baseLatency = undefined
     context.outputLatency = undefined
@@ -351,22 +399,51 @@ describe('detector lifecycle', () => {
     expect(diagnostics.inputLabel).toBe('Default microphone')
     expect(JSON.parse(diagnostics.inputSettings)).toEqual({
       settings: {},
-      supported: { echoCancellation: null, noiseSuppression: null, autoGainControl: null },
+      supported: {
+        echoCancellation: null,
+        noiseSuppression: null,
+        autoGainControl: null,
+      },
     })
     expect(diagnostics.baseLatencyMs).toBeNull()
     expect(diagnostics.outputLatencyMs).toBeNull()
   })
 
   it('leaves device and group ids out of the input settings', async () => {
-    track.settings = { deviceId: 'device-1', groupId: 'group-1', echoCancellation: false }
+    track.settings = {
+      deviceId: 'device-1',
+      groupId: 'group-1',
+      echoCancellation: false,
+    }
     const detector = makeDetector()
 
     await startDetector(detector, context)
 
     expect(JSON.parse(detector.getDiagnostics().inputSettings)).toEqual({
       settings: { echoCancellation: false },
-      supported: { echoCancellation: null, noiseSuppression: null, autoGainControl: null },
+      supported: {
+        echoCancellation: null,
+        noiseSuppression: null,
+        autoGainControl: null,
+      },
     })
+  })
+
+  it('uses the batched capture pipeline', async () => {
+    const model = fakeModel()
+    const detector = makeDetector(asModel(model))
+    const levels = vi.fn()
+    detector.onLevel(levels)
+
+    await startDetector(detector, context)
+
+    expect(FakeWorkletNode.instances[0]?.name).toBe('orpheus-capture')
+    expect(levels).toHaveBeenCalledTimes(10)
+    expect(levels.mock.calls[9]?.[0]).toBeCloseTo(0.5)
+    expect(detector.getDiagnostics().chunkCount).toBe(10)
+    const samples = model.run.mock.calls[0]?.[0]
+    expect(samples).toHaveLength(MODEL_WINDOW)
+    expect(samples?.at(-1)).toBeCloseTo(0.5)
   })
 
   it('stops the earlier run when start is called again', async () => {

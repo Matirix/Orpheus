@@ -1,4 +1,5 @@
 import * as tf from '@tensorflow/tfjs'
+import { CaptureBuffer } from './capture-buffer'
 import {
   DEFAULT_DETECTOR_SETTINGS,
   EMPTY_DIAGNOSTICS,
@@ -12,36 +13,31 @@ import {
   MODEL_FRAMES,
   MODEL_LOW_MIDI,
   MODEL_PITCHES,
-  MODEL_SAMPLE_RATE,
-  MODEL_WINDOW,
   PitchModel,
   type ModelOutput,
 } from './pitch-model'
+import { CAPTURE_WORKLET_SRC, type CaptureBatch } from './worklet'
 
 const READBACK: Record<string, [number, number]> = {
   fast: [1, 3],
   balanced: [2, 5],
   accurate: [3, 6],
 }
+const GATE_WINDOW = 4096
 const MAX_FAILED_PASSES = 3
 const RETRY_MS = 250
 const MIC_GONE = 'The microphone was disconnected. Press Play to start again.'
 const MIC_MUTED = 'The microphone was muted. Press Play to start again.'
 const AUDIO_STOPPED = 'Audio was interrupted. Press Play to start again.'
-const DETECTION_STOPPED = 'Note detection stopped working. Press Play to try again.'
-
-const WORKLET_SRC = `
-class Cap extends AudioWorkletProcessor {
-  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice()); return true; }
-}
-registerProcessor("cap", Cap);
-`
+const DETECTION_STOPPED =
+  'Note detection stopped working. Press Play to try again.'
 
 /** One microphone run. Only the current run (matching runId) may do anything. */
 interface Capture {
   readonly id: number
   readonly ctx: AudioContext
   readonly ownsCtx: boolean
+  readonly buffer: CaptureBuffer
   stream: MediaStream | null
   source: MediaStreamAudioSourceNode | null
   node: AudioWorkletNode | null
@@ -56,7 +52,10 @@ function addListener<T>(set: Set<T>, cb: T): Unsubscribe {
 }
 
 /** Calls each listener even if an earlier one throws. */
-function notify<A extends unknown[]>(cbs: Set<(...args: A) => void>, ...args: A): void {
+function notify<A extends unknown[]>(
+  cbs: Set<(...args: A) => void>,
+  ...args: A
+): void {
   for (const cb of cbs) {
     try {
       cb(...args)
@@ -72,6 +71,16 @@ function cancelled(): DOMException {
 
 function toMs(seconds: number | undefined): number | null {
   return typeof seconds === 'number' ? seconds * 1000 : null
+}
+
+/** RMS of the newest `count` samples. */
+function tailRms(samples: Float32Array, count: number): number {
+  let sum = 0
+  for (let i = samples.length - count; i < samples.length; i++) {
+    const v = samples[i] ?? 0
+    sum += v * v
+  }
+  return Math.sqrt(sum / count)
 }
 
 /** Device and group ids are left out. A setting the browser does not report is null, not off. */
@@ -91,8 +100,12 @@ function describeInput(track: MediaStreamTrack): string {
 export class BasicPitchDetector implements NoteDetector {
   private readonly notesCbs = new Set<(sounding: Set<number>) => void>()
   private readonly eventCbs = new Set<(event: NoteOnEvent) => void>()
-  private readonly progressCbs = new Set<(progress: DetectionProgress) => void>()
-  private readonly levelCbs = new Set<(rms: number, peak: number, time: number) => void>()
+  private readonly progressCbs = new Set<
+    (progress: DetectionProgress) => void
+  >()
+  private readonly levelCbs = new Set<
+    (rms: number, peak: number, time: number) => void
+  >()
   private readonly startedCbs = new Set<(inputLabel: string) => void>()
   private readonly interruptedCbs = new Set<(reason: string) => void>()
   private readonly model: PitchModel
@@ -102,12 +115,12 @@ export class BasicPitchDetector implements NoteDetector {
   private chunkCount = 0
   private maxProb = 0
   private inferMs = 0
+  private snapshotAgeMs = 0
   private inputLevel = 0
   private inputLabel = ''
   private inputSettings = ''
   private baseLatencyMs: number | null = null
   private outputLatencyMs: number | null = null
-  private ring = new Float32Array(MODEL_WINDOW)
   private settings: DetectorSettings = { ...DEFAULT_DETECTOR_SETTINGS }
 
   constructor(model: PitchModel = new PitchModel()) {
@@ -126,6 +139,7 @@ export class BasicPitchDetector implements NoteDetector {
       id,
       ctx: audio,
       ownsCtx: ctx === undefined,
+      buffer: new CaptureBuffer(audio.sampleRate),
       stream: null,
       source: null,
       node: null,
@@ -155,7 +169,9 @@ export class BasicPitchDetector implements NoteDetector {
       const track = stream.getAudioTracks()[0]
       if (!track) throw new Error('The microphone gave no audio track.')
 
-      const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }))
+      const url = URL.createObjectURL(
+        new Blob([CAPTURE_WORKLET_SRC], { type: 'application/javascript' })
+      )
       try {
         await audio.audioWorklet.addModule(url)
       } finally {
@@ -163,37 +179,17 @@ export class BasicPitchDetector implements NoteDetector {
       }
       this.assertCurrent(id)
 
-      const ratio = audio.sampleRate / MODEL_SAMPLE_RATE
-      let acc = 0
-      let cnt = 0
-      let phase = 0
       const source = audio.createMediaStreamSource(stream)
-      const node = new AudioWorkletNode(audio, 'cap')
+      const node = new AudioWorkletNode(audio, 'orpheus-capture')
       capture.source = source
       capture.node = node
       source.connect(node)
-      node.port.onmessage = (e: MessageEvent) => {
+      node.port.onmessage = (e: MessageEvent<CaptureBatch>) => {
         if (this.runId !== id) return
         this.chunkCount++
-        const c = e.data as Float32Array
-        const produced: number[] = []
-        for (let i = 0; i < c.length; i++) {
-          acc += c[i] ?? 0
-          cnt++
-          phase += 1
-          if (phase >= ratio) {
-            phase -= ratio
-            produced.push(acc / cnt)
-            acc = 0
-            cnt = 0
-          }
-        }
-        // shift once per chunk rather than once per output sample
-        const n = produced.length
-        if (n > 0) {
-          this.ring.copyWithin(0, n)
-          this.ring.set(produced, MODEL_WINDOW - n)
-        }
+        const result = capture.buffer.push(e.data)
+        this.inputLevel = result.rms
+        notify(this.levelCbs, result.rms, result.peak, result.endTime)
       }
 
       this.inputLabel = track.label || 'Default microphone'
@@ -217,7 +213,8 @@ export class BasicPitchDetector implements NoteDetector {
     track.addEventListener('ended', () => this.interrupt(capture.id, MIC_GONE))
     track.addEventListener('mute', () => this.interrupt(capture.id, MIC_MUTED))
     capture.ctx.addEventListener('statechange', () => {
-      if (capture.ctx.state !== 'running') this.interrupt(capture.id, AUDIO_STOPPED)
+      if (capture.ctx.state !== 'running')
+        this.interrupt(capture.id, AUDIO_STOPPED)
     })
   }
 
@@ -229,17 +226,14 @@ export class BasicPitchDetector implements NoteDetector {
   }
 
   private async pass(id: number): Promise<void> {
-    if (this.runId !== id) return
+    const capture = this.capture
+    if (this.runId !== id || !capture) return
 
-    let sum = 0
-    for (let i = MODEL_WINDOW - 4096; i < MODEL_WINDOW; i++) {
-      const v = this.ring[i] ?? 0
-      sum += v * v
-    }
-    const level = Math.sqrt(sum / 4096)
+    // One snapshot per pass, so its samples and times match.
+    const snap = capture.buffer.snapshot()
+    const level = snap ? tailRms(snap.samples, GATE_WINDOW) : 0
     this.inputLevel = level
-
-    if (level < this.settings.gate) {
+    if (!snap || level < this.settings.gate) {
       this.sendNotes(new Set())
       setTimeout(() => void this.pass(id), 20)
       return
@@ -248,7 +242,7 @@ export class BasicPitchDetector implements NoteDetector {
     const t0 = performance.now()
     let output: ModelOutput
     try {
-      output = await this.model.run(this.ring.slice())
+      output = await this.model.run(snap.samples)
     } catch (err) {
       if (this.runId !== id) return
       console.error(err)
@@ -264,6 +258,8 @@ export class BasicPitchDetector implements NoteDetector {
 
     const ms = performance.now() - t0
     this.inferMs = this.inferMs ? this.inferMs * 0.8 + ms * 0.2 : ms
+    this.snapshotAgeMs =
+      Math.max(0, capture.ctx.currentTime - snap.endTime) * 1000
     this.failedPasses = 0
     this.lightKeys(output.frames)
     setTimeout(() => void this.pass(id), 0)
@@ -357,6 +353,7 @@ export class BasicPitchDetector implements NoteDetector {
       gate: this.settings.gate,
       peakProb: this.maxProb,
       inferenceMs: this.inferMs,
+      snapshotAgeMs: this.snapshotAgeMs,
       tensorCount: tf.memory().numTensors,
       baseLatencyMs: this.baseLatencyMs,
       outputLatencyMs: this.outputLatencyMs,
