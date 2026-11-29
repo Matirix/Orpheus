@@ -97,8 +97,8 @@ def _folder_for_title(title: str) -> Path | None:
         if not path.is_dir():
             continue
         meta = read_json(path / SIDECAR) or {}
-        # A conversion still owns its folder before its MIDI exists.
-        if meta.get("status") in ("queued", "running") and not (path / "out.mid").is_file():
+        # A conversion owns its folder while it is queued or running, and after it failed.
+        if meta.get("status") in ("queued", "running", "error"):
             continue
         if _title_of(path, meta) != title:
             continue

@@ -235,7 +235,7 @@ def test_generated_score_is_a_protected_draft(work_dir: Path):
     assert _folder_files(folder) == before
 
 
-@pytest.mark.parametrize("status", ["queued", "running"])
+@pytest.mark.parametrize("status", ["queued", "running", "error"])
 @pytest.mark.parametrize("upload", ["score", "song"])
 def test_upload_never_joins_an_unfinished_conversion(work_dir: Path, status: str, upload: str):
     busy = work_dir / "busy000000001"
@@ -312,3 +312,17 @@ def test_deeply_nested_json_is_a_bad_request(work_dir: Path, path: str, detail):
     if detail is not None:
         assert json.loads(reply)["detail"] == detail
     assert list(work_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("upload", ["score", "song"])
+def test_upload_never_uses_a_running_conversion_with_a_midi(work_dir: Path, upload: str):
+    busy = work_dir / "busy000000002"
+    busy.mkdir()
+    (busy / "out.mid").write_bytes(b"MThd")
+    store.write_json(busy / store.SIDECAR, {"title": "Clair", "status": "running"})
+    before = _folder_files(busy)
+
+    saved = _save(upload, "Clair")
+
+    assert saved != "busy000000002"
+    assert _folder_files(busy) == before
