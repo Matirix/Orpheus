@@ -251,12 +251,6 @@ def test_upload_never_joins_an_unfinished_conversion(work_dir: Path, status: str
     assert second == first
 
 
-def _save(kind: str, title: str) -> str:
-    if kind == "score":
-        return songs.save_score(title, SCORE)
-    return songs.save_song(title, SONG)
-
-
 @pytest.mark.parametrize("endpoint", ["songs", "scores"])
 def test_saves_run_off_the_event_loop(work_dir: Path, monkeypatch, endpoint: str):
     threads: list[int] = []
