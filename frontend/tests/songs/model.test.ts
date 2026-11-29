@@ -7,7 +7,33 @@ import {
   normalizeSong,
   pulseBeats,
 } from '../../src/songs/model'
-import type { Song } from '../../src/songs/types'
+import type { MeterChange, Song } from '../../src/songs/types'
+
+/** A saved v2 song as plain JSON, with its meters swapped for the given ones. */
+function savedWithMeters(meters: MeterChange[]): unknown {
+  const song = createSong({
+    source: 'midi',
+    bpm: 120,
+    bpmTrusted: true,
+    parts: [{ name: 'Melody', notes: [{ midi: 60, startBeat: 0, beats: 1 }] }],
+  })
+  return { ...JSON.parse(JSON.stringify(song)), meters }
+}
+
+/** A 4/4 song with one note that ends at `endBeat`. */
+function sustained(endBeat: number): Song {
+  return createSong({
+    source: 'midi',
+    bpm: 120,
+    bpmTrusted: true,
+    parts: [{ name: 'Melody', notes: [{ midi: 60, startBeat: endBeat - 1, beats: 1 }] }],
+  })
+}
+
+/** A v1 part with one note at `startBeat`. */
+function longV1(startBeat: number) {
+  return { name: 'Melody', notes: [{ midi: 60, startBeat, beats: 1 }] }
+}
 
 describe('song model', () => {
   it('converts meters to quarter-note beats and pulses', () => {
@@ -121,6 +147,41 @@ describe('song model', () => {
     expect(numeratorAt(8 - 1e-7)).toBe(3) // within the tolerance
     expect(numeratorAt(8)).toBe(3)
     expect(numeratorAt(20)).toBe(3)
+  })
+
+  it('rejects a 1/65536 meter', () => {
+    const meters = [{ beat: 0, numerator: 1, denominator: 65536 }]
+    expect(() =>
+      createSong({ source: 'midi', bpm: 120, bpmTrusted: true, meters, parts: [] })
+    ).toThrow(/1\/65536 is not supported/)
+    expect(normalizeSong(savedWithMeters(meters))).toBeNull()
+  })
+
+  it('rejects a 33/4 meter', () => {
+    const meters = [{ beat: 0, numerator: 33, denominator: 4 }]
+    expect(() =>
+      createSong({ source: 'midi', bpm: 120, bpmTrusted: true, meters, parts: [] })
+    ).toThrow(/33\/4 is not supported/)
+    expect(normalizeSong(savedWithMeters(meters))).toBeNull()
+    expect(normalizeSong({ bpm: 120, bar: 33, parts: [] })).toBeNull()
+  })
+
+  it('rejects a song that needs 5001 measures', () => {
+    // One note ending at beat 20004 needs 5001 measures of 4/4.
+    expect(() => sustained(20004)).toThrow(/at most 5000 measures/)
+
+    const raw = JSON.parse(JSON.stringify(sustained(20000))) as {
+      parts: { notes: { startBeat: number }[] }[]
+    }
+    raw.parts[0]!.notes[0]!.startBeat = 20003
+    expect(normalizeSong(raw)).toBeNull()
+    expect(normalizeSong({ bpm: 120, bar: 4, parts: [longV1(20003)] })).toBeNull()
+  })
+
+  it('accepts a song of 5000 measures', () => {
+    expect(sustained(20000).measures).toHaveLength(5000)
+    expect(normalizeSong(JSON.parse(JSON.stringify(sustained(20000))))).not.toBeNull()
+    expect(normalizeSong({ bpm: 120, bar: 4, parts: [longV1(19999)] })).not.toBeNull()
   })
 
   it('migrates v1 songs', () => {

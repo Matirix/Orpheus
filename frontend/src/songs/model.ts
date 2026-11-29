@@ -9,6 +9,9 @@ import type {
 } from './types'
 
 const EPS = 1e-6
+/** A song longer than this many measures is refused, so a bad file cannot freeze the page. */
+export const MAX_MEASURES = 5000
+const SUPPORTED_DENOMINATORS: readonly number[] = [1, 2, 4, 8, 16, 32]
 const FOUR_FOUR: MeterChange = { beat: 0, numerator: 4, denominator: 4 }
 const SOURCES: readonly string[] = ['builtin', 'midi', 'musicxml', 'transcription']
 
@@ -32,7 +35,7 @@ export function meterAt(song: Song, beat: number): MeterChange {
   return meterIn(song.meters, beat) ?? FOUR_FOUR
 }
 
-export function songEndBeat(parts: readonly Part[]): number {
+function endBeatOf(parts: readonly { notes: readonly { startBeat: number; beats: number }[] }[]): number {
   let end = 0
   for (const part of parts) {
     for (const note of part.notes) end = Math.max(end, note.startBeat + note.beats)
@@ -40,15 +43,57 @@ export function songEndBeat(parts: readonly Part[]): number {
   return end
 }
 
+export function songEndBeat(parts: readonly Part[]): number {
+  return endBeatOf(parts)
+}
+
+/** Whether a meter is one the player supports: numerator 1 to 32, denominator 1 to 32 in powers of two. */
+export function isSupportedMeter(m: Pick<MeterChange, 'numerator' | 'denominator'>): boolean {
+  return (
+    Number.isInteger(m.numerator) &&
+    m.numerator >= 1 &&
+    m.numerator <= 32 &&
+    SUPPORTED_DENOMINATORS.includes(m.denominator)
+  )
+}
+
+/** The length of the measure that starts at `start`, in quarter-note beats. */
+function measureLength(meters: readonly MeterChange[], start: number): number {
+  const meter = meterIn(meters, start) ?? FOUR_FOUR
+  let beats = meterBeats(meter)
+  // A meter change partway through ends this measure at the change.
+  const change = meters.find((m) => m.beat > start + EPS)
+  if (change && change.beat < start + beats - EPS) beats = change.beat - start
+  return beats
+}
+
+/**
+ * How many measures a song needs. It stops counting once the count passes
+ * MAX_MEASURES, so a bad file cannot make this loop long. Allocates nothing.
+ */
+export function measureCount(meters: readonly MeterChange[], endBeat: number): number {
+  let count = 0
+  let start = 0
+  while (endBeat > 0 && start < endBeat - EPS) {
+    count += 1
+    if (count > MAX_MEASURES) return count
+    start += measureLength(meters, start)
+  }
+  return count
+}
+
+/** Throws if the song would need more than MAX_MEASURES measures. The count is checked before any measure is built. */
 export function buildMeasures(meters: readonly MeterChange[], endBeat: number): Measure[] {
+  const count = measureCount(meters, endBeat)
+  if (count > MAX_MEASURES) {
+    throw new Error(
+      `A song can have at most ${MAX_MEASURES} measures, and this one needs more than that.`
+    )
+  }
   const measures: Measure[] = []
   let start = 0
   while (endBeat > 0 && start < endBeat - EPS) {
-    const meter = meterIn(meters, start) ?? FOUR_FOUR
-    let beats = meterBeats(meter)
-    // A meter change partway through ends this measure at the change.
-    const change = meters.find((m) => m.beat > start + EPS)
-    if (change && change.beat < start + beats - EPS) beats = change.beat - start
+    const beats = measureLength(meters, start)
     measures.push({ number: String(measures.length + 1), startBeat: start, beats })
     start += beats
   }
@@ -74,6 +119,13 @@ export function createSong(input: {
   const meters = input.meters?.length
     ? input.meters.map((m) => ({ ...m }))
     : [{ ...FOUR_FOUR }]
+  for (const m of meters) {
+    if (!isSupportedMeter(m)) {
+      throw new Error(
+        `Meter ${m.numerator}/${m.denominator} is not supported: use a numerator from 1 to 32 and a denominator of 1, 2, 4, 8, 16 or 32.`
+      )
+    }
+  }
   const tempos = input.tempos?.length
     ? input.tempos.map((t) => ({ ...t }))
     : [{ beat: 0, bpm: input.bpm }]
@@ -163,7 +215,10 @@ function isMeterList(list: unknown): boolean {
   for (const m of list) {
     if (!isRecord(m)) return false
     const { beat, numerator, denominator } = m
-    if (!isFiniteNumber(beat) || !isPositive(numerator) || !isPositive(denominator)) return false
+    if (!isFiniteNumber(beat) || typeof numerator !== 'number' || typeof denominator !== 'number') {
+      return false
+    }
+    if (!isSupportedMeter({ numerator, denominator })) return false
     beats.push(beat)
   }
   return startsAtZeroAndAscends(beats)
@@ -241,18 +296,23 @@ export function normalizeSong(value: unknown, source: SongSource = 'midi'): Song
     // v1: the bar length was one number, so it is mapped to a meter.
     const { bpm, bar, parts } = value
     if (!isPositive(bpm) || !isPositive(bar) || !Array.isArray(parts)) return null
+    const meter = barToMeter(bar)
+    if (!isSupportedMeter(meter)) return null
     const simple = simpleParts(parts)
     if (!simple) return null
+    if (measureCount([meter], endBeatOf(simple)) > MAX_MEASURES) return null
     return createSong({
       source,
       bpm,
       bpmTrusted: true,
-      meters: [barToMeter(bar)],
+      meters: [meter],
       parts: simple,
     })
   }
 
   if (value['version'] !== 2) return null
   const song = { ...value, warnings: value['warnings'] === undefined ? [] : value['warnings'] }
-  return isSongV2(song) ? song : null
+  return isSongV2(song) && measureCount(song.meters, songEndBeat(song.parts)) <= MAX_MEASURES
+    ? song
+    : null
 }
