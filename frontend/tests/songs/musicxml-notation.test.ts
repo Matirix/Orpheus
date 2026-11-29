@@ -66,6 +66,11 @@ function score(parts: string[], names?: string[]): string {
 <score-partwise version="3.1"><part-list>${list}</part-list>${body}</score-partwise>`
 }
 
+/** A one-part score whose measures are given in order. */
+function onePart(...measures: string[]): string {
+  return score([measures.join('')])
+}
+
 function notationIds(xml: string): string[] {
   const doc = new DOMParser().parseFromString(xml, 'application/xml')
   return Array.from(doc.getElementsByTagName('*'))
@@ -438,6 +443,44 @@ describe('musicxml notation', () => {
   it('plays the first and second endings in order', () => {
     const song = parseMusicXML(ENDINGS)
     expect(song.measures.map((m) => m.number)).toEqual(['1', '2', '1', '3'])
+  })
+
+  it('reads repeats and endings on either barline', () => {
+    const plain = attributes({ divisions: 1, time: '4/4' })
+    // A stop on the left of measure 3 closes ending 1, so measures 3 and 4 play once.
+    const closedOnLeft = onePart(
+      measure('1', plain + note('C4', 4)),
+      measure(
+        '2',
+        '<barline location="left"><ending number="1" type="start">1.</ending></barline>' +
+          note('D4', 4) +
+          '<barline location="right"><repeat direction="backward"/></barline>',
+      ),
+      measure('3', '<barline location="left"><ending number="1" type="stop"/></barline>' + note('E4', 4)),
+      measure('4', note('F4', 4)),
+    )
+    expect(parseMusicXML(closedOnLeft).measures.map((m) => m.number)).toEqual(['1', '2', '1', '3', '4'])
+
+    // A forward repeat on the right of measure 1 starts measure 2, not measure 1.
+    const forwardOnRight = onePart(
+      measure('1', plain + '<barline location="right"><repeat direction="forward"/></barline>' + note('C4', 4)),
+      measure('2', note('D4', 4) + '<barline location="right"><repeat direction="backward"/></barline>'),
+      measure('3', note('E4', 4)),
+    )
+    expect(parseMusicXML(forwardOnRight).measures.map((m) => m.number)).toEqual(['1', '2', '2', '3'])
+
+    // A forward repeat on the left of measure 2 still starts measure 2.
+    const forwardOnLeft = onePart(
+      measure('1', plain + note('C4', 4)),
+      measure(
+        '2',
+        '<barline location="left"><repeat direction="forward"/></barline>' +
+          note('D4', 4) +
+          '<barline location="right"><repeat direction="backward"/></barline>',
+      ),
+      measure('3', note('E4', 4)),
+    )
+    expect(parseMusicXML(forwardOnLeft).measures.map((m) => m.number)).toEqual(['1', '2', '2', '3'])
   })
 
   it('round-trips every fixture through normalizeSong', () => {

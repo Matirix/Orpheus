@@ -415,6 +415,7 @@ function repeatTimes(text: string | null): number {
 function repeatMarks(els: readonly Element[], count: number): RepeatMark[] {
   const marks: RepeatMark[] = []
   let open: number[] | null = null
+  let forwardNext = false
   const endingOf = (bar: Element): { type: string; numbers: number[] } | null => {
     const ending = kid(bar, 'ending')
     if (!ending) return null
@@ -426,17 +427,23 @@ function repeatMarks(els: readonly Element[], count: number): RepeatMark[] {
 
   for (let k = 0; k < count; k++) {
     const bars = kids(els[k], 'barline')
-    for (const bar of bars) {
-      const ending = sideOf(bar) === 'left' ? endingOf(bar) : null
-      if (ending?.type === 'start') open = ending.numbers
-    }
+    const left = bars.filter((bar) => sideOf(bar) === 'left').map(endingOf)
+    // A stop on the left barline closes the ending before this measure.
+    if (left.some((ending) => ending?.type === 'stop')) open = null
+    for (const ending of left) if (ending?.type === 'start') open = ending.numbers
     const endings = open ?? []
+    if (left.some((ending) => ending?.type === 'discontinue')) open = null
 
-    let forward = false
+    let forward = forwardNext
+    forwardNext = false
     let backwardTimes = 0
     for (const bar of bars) {
       const repeat = kid(bar, 'repeat')
-      if (repeat?.getAttribute('direction') === 'forward') forward = true
+      if (repeat?.getAttribute('direction') === 'forward') {
+        // On the right barline, the repeat starts with the next measure.
+        if (bar.getAttribute('location') === 'right') forwardNext = true
+        else forward = true
+      }
       if (repeat?.getAttribute('direction') === 'backward') {
         backwardTimes = repeatTimes(repeat.getAttribute('times'))
       }
