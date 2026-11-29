@@ -246,7 +246,7 @@ def _finish(job_id: str, midi: Path) -> None:
 def _drop_audio(work: Path) -> None:
     """Keep the sidecar and the MIDI; the audio they were made from goes."""
     for f in work.glob("*"):
-        if f.suffix.lower() in (".mp3", ".wav", ".webm", ".m4a", ".opus"):
+        if f.suffix.lower() in (".mp3", ".wav", ".webm", ".m4a", ".opus", ".part", ".ytdl"):
             try:
                 f.unlink(missing_ok=True)
             except OSError:

@@ -581,3 +581,12 @@ def test_analysis_stays_in_the_transcription_lock(tmp_path, monkeypatch):
 
     assert held == [True]
     assert _sidecar("lock01", tmp_path)["draft"] is True
+
+
+def test_drops_partial_downloads(tmp_path):
+    for name in ("a.webm.part", "b.part", "c.webm.ytdl", "out.mid", "job.json"):
+        (tmp_path / name).write_bytes(b"x")
+
+    jobs._drop_audio(tmp_path)
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["job.json", "out.mid"]
