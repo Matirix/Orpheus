@@ -506,7 +506,7 @@ export class GameEngine {
     this.settle()
   }
 
-  /** Eases the Wait display toward the next note. Keeps the last position once the song is done. */
+  /** Eases the Wait display toward the next note. */
   private stepWaitDisplay(lap: Lap, dt: number): void {
     const target = waitTarget(lap)
     if (target === null) return
