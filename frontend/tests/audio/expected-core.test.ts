@@ -200,39 +200,40 @@ describe('expected-note core', () => {
     expect(quiet).toEqual([])
   })
 
-  it('detects chords and expected octaves', () => {
-    // Full-level notes; the three-note chord is scaled so its peak stays below 0.5.
-    // The spec does not name a rate for this test. 48 kHz is used here: at 44.1 kHz
-    // see the known failure below.
-    const rate = 48000
-    const chordNotes = [60, 64, 67].map((midi) => ({
-      midi,
-      at: LEAD_S,
-      scale: 0.95,
-    }))
-    expect(Math.max(...render(rate, 1, chordNotes).map(Math.abs))).toBeLessThan(
-      0.5
-    )
-    const chord = playAndListen(rate, [60, 64, 67], chordNotes, 1)
-    expect(chord.map((h) => h.midi).sort()).toEqual([60, 64, 67])
+  it('detects chords and expected octaves at 44.1 and 48 kHz', () => {
+    // Full-level notes; each chord is scaled so its peak stays below 0.5.
+    const chords = [
+      [60, 64, 67],
+      [57, 60, 64],
+      [48, 52, 55],
+    ]
+    for (const rate of [44100, 48000]) {
+      for (const midis of chords) {
+        const notes = midis.map((midi) => ({ midi, at: LEAD_S, scale: 0.95 }))
+        const label = `${midis.join('-')} at ${rate}`
+        expect(
+          Math.max(...render(rate, 1, notes).map(Math.abs)),
+          label
+        ).toBeLessThan(0.5)
+        const hits = playAndListen(rate, midis, notes, 1)
+        expect(
+          hits.map((h) => h.midi).sort((a, b) => a - b),
+          label
+        ).toEqual(midis)
+      }
 
-    const pair = [60, 72].map((midi) => ({ midi, at: LEAD_S }))
-    const octaves = playAndListen(rate, [60, 72], pair, 1)
-    expect(octaves.map((h) => h.midi).sort()).toEqual([60, 72])
-  })
-
-  // KNOWN FAILURE (blocks merge; see the branch report): at 44.1 kHz check 3 rejects C4.
-  // The 4/3 f0 group sits 1.8 bins from E4's peak, and fluxAround() takes the max of
-  // three bins, so E4's flux leaks into it. No allowed [tune] value fixes it. Reading
-  // only the nearest bin would pass this case, but it changes the spec's definition of F.
-  it.fails('detects a C4-E4-G4 chord at 44.1 kHz', () => {
-    const chordNotes = [60, 64, 67].map((midi) => ({
-      midi,
-      at: LEAD_S,
-      scale: 0.95,
-    }))
-    const chord = playAndListen(44100, [60, 64, 67], chordNotes, 1)
-    expect(chord.map((h) => h.midi).sort()).toEqual([60, 64, 67])
+      const pair = [60, 72].map((midi) => ({ midi, at: LEAD_S }))
+      const label = `C4-C5 at ${rate}`
+      expect(
+        Math.max(...render(rate, 1, pair).map(Math.abs)),
+        label
+      ).toBeLessThan(0.5)
+      const octaves = playAndListen(rate, [60, 72], pair, 1)
+      expect(
+        octaves.map((h) => h.midi).sort((a, b) => a - b),
+        label
+      ).toEqual([60, 72])
+    }
   })
 
   it('does not treat sustain as a new attack', () => {

@@ -34,6 +34,8 @@ export class ExpectedNoteCore {
   /** Multiples of f0 that a lower note's harmonics would sit on. */
   static readonly GROUP_LOW: readonly number[] = [1.5, 2.5, 3.5]
   static readonly GROUP_HIGH: readonly number[] = [4 / 3, 5 / 3, 7 / 3]
+  /** Check 3 also skips bins this close to another expected partial, because their flux leaks into fluxAround(). */
+  static readonly GROUP_MASK_BINS = 2.5
 
   private readonly rate: number
   private readonly binHz: number
@@ -535,7 +537,12 @@ export class ExpectedNoteCore {
         for (let m = 0; m < 3; m++) {
           const freq = (multiples[m] ?? 0) * f0
           this.groupBin[(i * 2 + g) * 3 + m] =
-            g < groupCount && !this.isMasked(freq, i)
+            g < groupCount &&
+            !this.isMasked(
+              freq,
+              i,
+              ExpectedNoteCore.GROUP_MASK_BINS * this.binHz
+            )
               ? Math.round(freq / this.binHz)
               : -1
         }
@@ -543,15 +550,15 @@ export class ExpectedNoteCore {
     }
   }
 
-  /** True if freq is within 3% of a partial of another expected pitch. */
-  private isMasked(freq: number, self: number): boolean {
+  /** True if freq is within 3% (or minHz) of a partial of another expected pitch. */
+  private isMasked(freq: number, self: number, minHz = 0): boolean {
     const max = ExpectedNoteCore.MAX_PARTIAL
     for (let j = 0; j < this.expectedCount; j++) {
       if (j === self) continue
       for (let h = 0; h < max; h++) {
         if ((this.partialBin[j * max + h] ?? -1) < 0) continue
         const pf = this.partialHz[j * max + h] ?? 0
-        if (Math.abs(freq - pf) <= 0.03 * pf) return true
+        if (Math.abs(freq - pf) <= Math.max(0.03 * pf, minHz)) return true
       }
     }
     return false
