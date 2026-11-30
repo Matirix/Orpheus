@@ -73,6 +73,7 @@ export function LoopControls({
       </label>
       <button
         type="button"
+        className="btn"
         aria-pressed={enabled}
         disabled={disabled}
         onClick={() => onEnabled(!enabled)}

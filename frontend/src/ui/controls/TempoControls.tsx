@@ -54,6 +54,7 @@ export function TempoControls({
         <button
           key={preset}
           type="button"
+          className="btn"
           aria-pressed={speed === preset}
           disabled={disabled}
           onClick={() => onSpeed(preset)}

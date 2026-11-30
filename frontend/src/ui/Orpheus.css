@@ -234,6 +234,34 @@ input[type='url']:disabled {
   border-color: var(--ivory);
 }
 
+/* A pressed toggle or preset: a thick inset edge, so it differs by more than colour. */
+.btn[aria-pressed='true'] {
+  background: rgba(248, 245, 238, 0.12);
+  border-color: var(--ivory);
+  box-shadow: inset 0 0 0 2px var(--ivory);
+}
+
+/* The beat light. Its size is fixed, and on/accent only change paint or transform, so the row never moves. */
+.beat-lamp {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  outline: 1px solid var(--muted);
+  outline-offset: 2px;
+}
+
+.beat-lamp[data-on='true'] {
+  background: var(--ivory);
+  outline: 2px solid var(--ivory);
+}
+
+.beat-lamp[data-on='true'][data-accent='true'] {
+  transform: scale(1.4);
+  box-shadow: 0 0 0 3px var(--felt);
+}
+
 /* ── transient + instrument telemetry ─────────────────────────────────── */
 
 /* One row so a message arriving never nudges the instrument: the left half

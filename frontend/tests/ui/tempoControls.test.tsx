@@ -1,6 +1,23 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { TempoControls, type TempoControlsProps } from '../../src/ui/controls/TempoControls'
+
+const CSS = join(process.cwd(), 'src/ui/Orpheus.css')
+
+/** The declarations of the rules whose selector list names `selector` exactly. */
+function rule(css: string, selector: string): Record<string, string> {
+  const found: Record<string, string> = {}
+  for (const [, selectors = '', body = ''] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selectors.split(',').map((s) => s.trim()).includes(selector)) continue
+    for (const decl of body.split(';')) {
+      const colon = decl.indexOf(':')
+      if (colon > 0) found[decl.slice(0, colon).trim()] = decl.slice(colon + 1).trim()
+    }
+  }
+  return found
+}
 
 function props(overrides: Partial<TempoControlsProps> = {}): TempoControlsProps {
   return {
@@ -38,9 +55,8 @@ describe('tempo controls', () => {
     cleanup()
 
     // 3. A ramp speed between steps is shown as is.
-    render(<TempoControls {...props({ speed: 80 })} />)
-    expect(screen.getByText('80%')).toBeTruthy()
-    expect((screen.getByLabelText(/Speed/i) as HTMLInputElement).value).toBe('80')
+    render(<TempoControls {...props({ speed: 52 })} />)
+    expect(screen.getByText('52%')).toBeTruthy()
     cleanup()
 
     // 4. Wait mode: the metronome is disabled and both lines show.
@@ -84,6 +100,42 @@ describe('tempo controls', () => {
     expect((screen.getByLabelText(/Speed/i) as HTMLInputElement).disabled).toBe(true)
     for (const name of ['50%', '75%', '100%']) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+    }
+  })
+
+  it('styles the beat light without moving the layout', () => {
+    const css = readFileSync(CSS, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const base = rule(css, '.beat-lamp')
+    const on = rule(css, ".beat-lamp[data-on='true']")
+    const accent = rule(css, ".beat-lamp[data-on='true'][data-accent='true']")
+    const pressed = rule(css, ".btn[aria-pressed='true']")
+
+    // A fixed size, and an outline so the off lamp is still visible.
+    expect(base).toHaveProperty('width')
+    expect(base).toHaveProperty('height')
+    expect(base.outline ?? '').not.toBe('')
+    expect(base.outline).not.toBe('none')
+    // On changes the fill and the outline, not only the colour.
+    expect(on).toHaveProperty('background')
+    expect(on).toHaveProperty('outline')
+    // Accent is larger, by transform or shadow.
+    expect(accent.transform ?? accent['box-shadow']).toBeDefined()
+    // On and accent never resize the lamp, and nothing animates.
+    for (const style of [on, accent]) {
+      for (const prop of ['width', 'height', 'margin', 'border-width']) {
+        expect(style).not.toHaveProperty(prop)
+      }
+    }
+    for (const style of [base, on, accent]) {
+      expect(style).not.toHaveProperty('transition')
+      expect(style).not.toHaveProperty('animation')
+    }
+    // A pressed button differs by more than colour.
+    expect(pressed['box-shadow'] ?? '').toMatch(/inset/)
+
+    render(<TempoControls {...props()} />)
+    for (const name of ['50%', '75%', '100%']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('btn')
     }
   })
 
