@@ -202,16 +202,36 @@ describe('loops', () => {
     engine.setLoop(loopOf(song, 0, 0))
     engine.startPlay()
     engine.handleEvent(strike(60, 1.0)) // completes the lap; the next one opens 0.08 s later
-    // a double detection of that strike cannot play the next lap's note
+    // a double detection of that strike, and replays of it up to 0.15 s, cannot play the next lap's note
     engine.handleEvent(strike(60, 1.05))
+    engine.handleEvent(strike(60, 1.12))
+    engine.handleEvent(strike(60, 1.149))
     expect(engine.getRunLog()?.entries.map((e) => [e.verdict, e.lap])).toEqual([['hit', 0]])
-    // a new strike does
-    engine.handleEvent(strike(60, 1.2))
+    // a new strike, 0.15 s after the completing one, does
+    engine.handleEvent(strike(60, 1.15))
     expect(engine.getRunLog()?.entries.map((e) => [e.verdict, e.lap])).toEqual([
       ['hit', 0],
       ['hit', 1],
     ])
     expect(engine.getRunLog()?.completed).toBe(false)
+  })
+
+  it('opens the next wait lap from the last matched note', () => {
+    // 60 on beat 0 and 72 on beat 1. The extra 65 at 2.5 s must not move the next lap's opening:
+    // it opens 0.08 s after the matched 72 at 2.0 s, not after the extra.
+    const notes = [
+      { midi: 60, startBeat: 0, beats: 1 },
+      { midi: 72, startBeat: 1, beats: 1 },
+    ]
+    const song = songOf(notes)
+    const { engine } = setup(notes, 'wait')
+    engine.setLoop(loopOf(song, 0, 0))
+    engine.startPlay()
+    engine.handleEvent(strike(60, 1))
+    engine.handleEvent(strike(65, 2.5))
+    engine.handleEvent(strike(72, 2.0))
+    const openTime = (engine as unknown as { laps: { openTime: number }[] }).laps.at(-1)?.openTime
+    expect(openTime).toBeCloseTo(2.08, 9)
   })
 
   it('stops all pending laps once', () => {

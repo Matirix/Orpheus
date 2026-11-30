@@ -22,7 +22,13 @@ import { isSelected, type OtherNotes, type PracticeSelection } from './practice'
 import { NoteScheduler, type PlayableNote } from './scheduler'
 import { countInLength, MetronomeScheduler, type MetronomeMode } from './metronome'
 import { TimedJudge } from './timed-judge'
-import { GROUP_EPSILON_BEATS, REPEAT_GUARD_S, WaitJudge } from './wait-judge'
+import {
+  CHORD_ROLL_S,
+  type CompletedGroup,
+  GROUP_EPSILON_BEATS,
+  REPEAT_GUARD_S,
+  WaitJudge,
+} from './wait-judge'
 
 export type { OtherNotes, PracticeSelection } from './practice'
 export type { LoopRamp, LoopRange } from './loop'
@@ -94,8 +100,6 @@ interface Lap {
   lastBeat: number
   /** Timed laps: when the previous lap's last scored note is expected, for the count-in window. */
   prevLastTime: number | null
-  /** Newest event routed here, for the next Wait lap. */
-  lastEventTime: number
   heard: boolean
   totalNotes: number
   entries: VerdictEntry[]
@@ -465,7 +469,6 @@ export class GameEngine {
       return
     }
     lap.heard = true
-    lap.lastEventTime = Math.max(lap.lastEventTime, corrected.time)
     const beat = this.positionAt(lap, corrected.time)
     this.record(lap, lap.judge.onEvent(corrected, beat))
     // The last group is complete, so the display stays on it.
@@ -825,8 +828,11 @@ export class GameEngine {
     // A Wait lap is finished at once, and the next one starts before the call returns.
     const lap = this.current()
     if (lap && lap.mode === 'wait' && lap.judge.done && this.loop) {
-      this.finishLap(lap)
-      this.startWaitLap(lap.index + 1, lap.lastEventTime + REPEAT_GUARD_S)
+      const previous = lap.judge instanceof WaitJudge ? lap.judge.lastCompleted : null
+      if (previous) {
+        this.finishLap(lap)
+        this.startWaitLap(lap.index + 1, previous)
+      }
     }
   }
 
@@ -851,11 +857,13 @@ export class GameEngine {
     }
   }
 
-  private startWaitLap(index: number, openTime: number): void {
+  /** The next Wait lap opens REPEAT_GUARD_S after the newest strike of the group just completed. */
+  private startWaitLap(index: number, previous: CompletedGroup): void {
     const range = this.loop
     const song = this.song
     if (!range || !song) return
-    const lap = this.createWaitLap(index, openTime, range.startBeat, range.endBeat, song)
+    const openTime = previous.time + REPEAT_GUARD_S
+    const lap = this.createWaitLap(index, openTime, range.startBeat, range.endBeat, song, previous)
     if (!lap) return
     this.addLap(lap)
     this.t = lap.firstBeat - 1
@@ -939,7 +947,6 @@ export class GameEngine {
       endTime: clock.timeOf(endBeat),
       lastBeat,
       prevLastTime,
-      lastEventTime: -Infinity,
       heard: false,
       totalNotes: judged.length,
       entries: [],
@@ -952,7 +959,8 @@ export class GameEngine {
     openTime: number,
     startBeat: number,
     endBeat: number,
-    song: Song
+    song: Song,
+    previous: CompletedGroup | null = null
   ): Lap | null {
     const { notes, others, judged } = this.lapNotes(song, startBeat, endBeat)
     const first = judged[0]
@@ -968,7 +976,7 @@ export class GameEngine {
       mode: 'wait',
       notes,
       others,
-      judge: new WaitJudge(judgedNotes, index),
+      judge: new WaitJudge(judgedNotes, index, CHORD_ROLL_S, previous),
       clock: new SongClock(),
       countInBeats: 0,
       firstBeat: first.s,
@@ -981,7 +989,6 @@ export class GameEngine {
       endTime: null,
       lastBeat: first.s,
       prevLastTime: null,
-      lastEventTime: -Infinity,
       heard: false,
       totalNotes: judged.length,
       entries: [],

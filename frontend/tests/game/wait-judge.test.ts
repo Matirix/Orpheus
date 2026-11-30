@@ -173,6 +173,19 @@ describe('WaitJudge grouping and guards', () => {
   })
 })
 
+describe('WaitJudge completion time', () => {
+  it('ignores a replay of a chord key within 0.15 s of the newest strike of the chord', () => {
+    // the chord 60 + 64 is completed by 60 at 1.0 s, but its newest strike is 64 at 1.1 s
+    const judge = new WaitJudge([note('a', 60, 0), note('b', 64, 0), note('c', 65, 1)], 0)
+    judge.onEvent(strike(64, 1.1), 0)
+    judge.onEvent(strike(60, 1.0), 0)
+    expect(judge.targetBeat).toBe(1)
+    // 0.1 s after 64 is a replay, although it is 0.2 s after the completing strike of 60
+    expect(judge.onEvent(strike(64, 1.2), 1)).toEqual([])
+    expect(judge.targetBeat).toBe(1)
+  })
+})
+
 describe('WaitJudge replayed keys', () => {
   // C4 completes the first group at t=1. The next group also needs C4.
   function judge() {

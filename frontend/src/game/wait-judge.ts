@@ -25,6 +25,12 @@ interface Group {
  * Waits for the player: a group of notes starting together is complete when
  * every pitch in it has been played. Notes are only ever pending or hit.
  */
+/** A completed group: when its newest strike was, and its pitches. */
+export interface CompletedGroup {
+  readonly time: number
+  readonly pitches: readonly number[]
+}
+
 export class WaitJudge implements Judge {
   private readonly groups: Group[] = []
   private readonly byId = new Map<string, Pending>()
@@ -38,10 +44,16 @@ export class WaitJudge implements Judge {
   /** Accepted chord pitches from the last second, for the harmonic check. */
   private recent: PlayedPitch[] = []
   private newest = -Infinity
-  /** The strike that completed the last group, and the pitches of that group. */
-  private completed: { time: number; pitches: readonly number[] } | null = null
+  /** The last completed group. A new lap starts with the one before it, so a replay is still ignored. */
+  private completed: CompletedGroup | null
 
-  constructor(notes: readonly JudgedNote[], lap: number, chordRollSeconds: number = CHORD_ROLL_S) {
+  constructor(
+    notes: readonly JudgedNote[],
+    lap: number,
+    chordRollSeconds: number = CHORD_ROLL_S,
+    previous: CompletedGroup | null = null
+  ) {
+    this.completed = previous
     this.lap = lap
     this.rollS = chordRollSeconds
     const sorted = [...notes].sort(
@@ -64,6 +76,11 @@ export class WaitJudge implements Judge {
       if (!group.pitches.includes(n.midi)) group.pitches.push(n.midi)
     }
     for (const g of this.groups) g.pitches.sort((a, b) => a - b)
+  }
+
+  /** The last group this judge completed, or null if none has been. */
+  get lastCompleted(): CompletedGroup | null {
+    return this.completed
   }
 
   /** Start beat of the current group; null when done. */
@@ -107,8 +124,10 @@ export class WaitJudge implements Judge {
       this.recent.push({ midi: event.midi, time: event.time })
       if (this.saved.size < group.pitches.length) return []
       this.current++
+      // The newest strike of the group, even when an older chord event arrives last.
+      const time = Math.max(...this.saved.values())
       this.saved = new Map()
-      this.completed = { time: event.time, pitches: group.pitches }
+      this.completed = { time, pitches: group.pitches }
       return group.notes.map((n) => ({
         verdict: 'hit',
         midi: n.midi,
