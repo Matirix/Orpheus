@@ -708,4 +708,53 @@ describe('detector lifecycle', () => {
     expect(track.stop).toHaveBeenCalledTimes(1)
     expect(getUserMedia).toHaveBeenCalledTimes(2)
   })
+
+  it('announces the input before any event', async () => {
+    // A C4 onset in every pass, so every pass that finds audio sends a note.
+    const model = fakeModel()
+    model.run.mockImplementation(async (): Promise<ModelOutput> => {
+      const out = silentOutput()
+      out.onsets[100 * MODEL_PITCHES + (60 - 21)] = 0.9
+      return out
+    })
+    const detector = makeDetector(asModel(model))
+    const log: string[] = []
+    let resolved = false
+    detector.onStarted(() => log.push(resolved ? 'started late' : 'started'))
+    detector.onEvent((e) => log.push(`event ${e.midi}`))
+    // Feeds audio after the announcement, as the browser does.
+    const feed = detector.onStarted(() => {
+      feedLoud(0.5, 100)
+      feed()
+    })
+    await detector.start(context as unknown as AudioContext)
+    resolved = true
+    await vi.advanceTimersByTimeAsync(500)
+
+    // The input is announced once, before start() resolves and before any event.
+    expect(log[0]).toBe('started')
+    expect(log).not.toContain('started late')
+    expect(log).toContain('event 60')
+    expect(log.indexOf('event 60')).toBeGreaterThan(0)
+
+    // Stop inside the announcement cancels the start and sends nothing.
+    const cancelled = makeDetector(asModel(model))
+    const events = vi.fn()
+    cancelled.onEvent(events)
+    const stopNow = cancelled.onStarted(() => {
+      feedLoud(0.5, 100)
+      cancelled.stop()
+      stopNow()
+    })
+    const result = await cancelled
+      .start(context as unknown as AudioContext)
+      .then(
+        () => 'started',
+        (err: unknown) => err
+      )
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(result).toMatchObject({ name: 'AbortError' })
+    expect(events).not.toHaveBeenCalled()
+  })
 })
