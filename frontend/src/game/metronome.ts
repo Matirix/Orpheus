@@ -79,9 +79,11 @@ export class MetronomeScheduler {
     this.click = click
   }
 
-  reset(fromBeat: number): void {
+  /** `sameLap` keeps the recent pulses, so none of them is sent again. */
+  reset(fromBeat: number, sameLap = false): void {
+    if (!sameLap) this.shown = []
     this.next = fromBeat
-    this.shown = []
+    for (const s of this.shown) this.next = Math.max(this.next, s.beat + 2 * EPS)
   }
 
   tick(

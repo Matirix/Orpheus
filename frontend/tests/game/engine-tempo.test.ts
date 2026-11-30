@@ -46,9 +46,23 @@ function at(t: number, clock: FakeClock, driver: ReturnType<typeof makeDriver>):
 }
 
 /** Runs frames from `from` to `to` in steps, as a browser would, so pulses are on time. */
-function run(from: number, to: number, clock: FakeClock, driver: ReturnType<typeof makeDriver>): void {
-  for (let t = from; t <= to + 1e-9; t += 0.02) at(t, clock, driver)
+function run(
+  from: number,
+  to: number,
+  clock: FakeClock,
+  driver: ReturnType<typeof makeDriver>,
+  step = 0.02
+): void {
+  for (let t = from; t <= to + 1e-9; t += step) at(t, clock, driver)
 }
+
+/** The review's default: notes 60 to 63 on beats 0 to 3 of a 4/4 song at 120 BPM. */
+const ONE_BEAT_NOTES: SimpleNote[] = [
+  { midi: 60, startBeat: 0, beats: 1 },
+  { midi: 61, startBeat: 1, beats: 1 },
+  { midi: 62, startBeat: 2, beats: 1 },
+  { midi: 63, startBeat: 3, beats: 1 },
+]
 
 /** The song position the engine shows. */
 function beatOf(engine: GameEngine): number {
@@ -213,6 +227,54 @@ describe('metronome', () => {
     const times = clock.clicks.map((c) => c.time)
     expect(new Set(times.map((t) => t.toFixed(6))).size).toBe(times.length)
     expect([...times].sort((a, b) => a - b)).toEqual(times)
+
+    // A speed change just after a click sends nothing again, in Play and in Listen.
+    const play = setup(songOf(ONE_BEAT_NOTES))
+    play.engine.setMetronome('click')
+    play.engine.startPlay()
+    run(0, 0.45, play.clock, play.driver)
+    const playBefore = play.clock.clicks.length
+    play.engine.setSpeed(90)
+    run(0.46, 0.7, play.clock, play.driver)
+    expect(play.clock.clicks.length).toBe(playBefore)
+
+    const listen = setup(songOf(ONE_BEAT_NOTES))
+    listen.engine.setMetronome('click')
+    expect(listen.engine.startDemo()).toBeNull()
+    run(0, 0.45, listen.clock, listen.driver)
+    const listenBefore = listen.clock.clicks.length
+    listen.engine.setSpeed(90)
+    run(0.46, 0.7, listen.clock, listen.driver)
+    expect(listen.clock.clicks.length).toBe(listenBefore)
+
+    // Turning clicks off and on again, just after a click, sends nothing twice.
+    const toggle = setup(songOf(ONE_BEAT_NOTES))
+    toggle.engine.setMetronome('click')
+    toggle.engine.startPlay()
+    run(0, 0.45, toggle.clock, toggle.driver)
+    const toggleBefore = toggle.clock.clicks.length
+    toggle.engine.setMetronome('visual')
+    toggle.engine.setMetronome('click')
+    run(0.46, 0.55, toggle.clock, toggle.driver)
+    expect(toggle.clock.clicks.length).toBe(toggleBefore)
+  })
+
+  it('clicks the first count-in pulse of every lap', () => {
+    // Lap 1 starts at 4 s with a 4-beat count-in, so its first (accented) click is at 4 s.
+    // This must hold whatever the frame times are.
+    for (const step of [0.007, 0.0167, 0.033]) {
+      const song = songOf(ONE_BEAT_NOTES)
+      const { clock, driver, engine } = setup(song)
+      const range = rangeFromMeasures(song, 0, 0)
+      if (!range) throw new Error('bad range')
+      engine.setLoop(range)
+      engine.setMetronome('click')
+      engine.startPlay()
+      run(0, 4.45, clock, driver, step)
+      const first = clock.clicks.filter((c) => c.time >= 3.95 && c.time <= 4.06)
+      expect(first, `step ${step}`).toHaveLength(1)
+      expect(first[0]?.accent, `step ${step}`).toBe(true)
+    }
   })
 
   it('updates and clears the beat lamp efficiently', () => {
@@ -231,5 +293,17 @@ describe('metronome', () => {
     set.mockClear()
     at(9, clock, driver)
     expect(set).not.toHaveBeenCalled()
+
+    // A speed change just after a pulse keeps the light on for its full time.
+    const sped = setup(songOf(ONE_BEAT_NOTES))
+    const sendLamp = document.createElement('span')
+    sped.engine.setBeatLamp(sendLamp)
+    sped.engine.setMetronome('visual')
+    sped.engine.startPlay()
+    run(0, 0.53, sped.clock, sped.driver)
+    expect(sendLamp.getAttribute('data-on')).toBe('true')
+    sped.engine.setSpeed(90)
+    at(0.54, sped.clock, sped.driver)
+    expect(sendLamp.getAttribute('data-on')).toBe('true')
   })
 })

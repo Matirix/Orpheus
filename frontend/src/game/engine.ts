@@ -360,8 +360,8 @@ export class GameEngine {
     if (mode === 'off') this.clearLamp()
     const now = this.clock.now()
     const lap = this.current()
-    if (lap && lap.mode === 'timed') this.metronome.reset(lap.clock.beatAt(now) + PAST_BEAT)
-    if (this.demoPlaying) this.metronome.reset(this.songClock.beatAt(now) + PAST_BEAT)
+    if (lap && lap.mode === 'timed') this.metronome.reset(lap.clock.beatAt(now) + PAST_BEAT, true)
+    if (this.demoPlaying) this.metronome.reset(this.songClock.beatAt(now) + PAST_BEAT, true)
   }
 
   /** The element that shows the beat. Its state is set in place, only when it changes. */
@@ -396,7 +396,7 @@ export class GameEngine {
       const open = lap.clock.timeOf(lap.firstBeat) - HIT_WINDOW_S
       // A lap that has heard an event keeps its window, so no earlier strike is taken as its own.
       lap.openTime = lap.heard ? Math.max(lap.openTime, open) : open
-      this.metronome.reset(lap.clock.beatAt(now) + PAST_BEAT)
+      this.metronome.reset(lap.clock.beatAt(now), true)
       this.publishExpected()
     }
     if (this.demoPlaying) this.changeListenSpeed(now)
@@ -414,7 +414,7 @@ export class GameEngine {
     this.songClock.setRate(now, this.bps())
     const beat = this.songClock.beatAt(now)
     this.listenScheduler.reset(this.demoNotes, beat, sent)
-    this.metronome.reset(beat + PAST_BEAT)
+    this.metronome.reset(beat, true)
   }
 
   /** Microphone calibration in ms. null means not calibrated. */
@@ -862,7 +862,7 @@ export class GameEngine {
     this.runLapCount++
     this.runTotal += lap.totalNotes
     this.setDisplayed(lap)
-    if (lap.mode === 'timed') this.metronome.reset(lap.clock.beatAt(this.clock.now()) - PAST_BEAT)
+    if (lap.mode === 'timed') this.metronome.reset(lap.startBeat - lap.countInBeats)
     // Accompaniment follows the newest lap's notes and clock.
     if (this.accompanying) this.resetAccompaniment(lap)
   }
