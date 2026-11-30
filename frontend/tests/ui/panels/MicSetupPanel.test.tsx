@@ -514,6 +514,17 @@ describe('microphone setup panel', () => {
     expect(harness.detector.stop).not.toHaveBeenCalled()
   })
 
+  it('releases only its own microphone run: another song with no songId', async () => {
+    // Built-in songs have no songId, so a change of song must be told by the song itself.
+    type SongProp = PanelProps['song']
+    const view = renderPanel({ song: { name: 'A' } as unknown as SongProp })
+    await tap('Set up microphone')
+    await tap('Start step')
+    view.rerender(<MicSetupPanel {...harness.props} song={{ name: 'B' } as unknown as SongProp} />)
+    expect(screen.queryByRole('button', { name: 'Cancel setup' })).toBeNull()
+    expect(harness.detector.stop).toHaveBeenCalledTimes(1)
+  })
+
   it('releases only its own microphone run: a start that Play aborts', async () => {
     harness.detector.start.mockImplementationOnce(async () => {
       throw new DOMException('Start was cancelled.', 'AbortError')

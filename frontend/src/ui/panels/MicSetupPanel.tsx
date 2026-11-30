@@ -239,7 +239,7 @@ function SettingSlider(props: {
   )
 }
 
-export function MicSetupPanel({ engine, clock, getDetector, running, songId }: PanelProps) {
+export function MicSetupPanel({ engine, clock, getDetector, running, song, songId }: PanelProps) {
   const titleId = useId()
   const [setup, dispatch] = useReducer(setupReducer, IDLE_SETUP)
   const [results, setResults] = useState<Results>(EMPTY_RESULTS)
@@ -724,10 +724,11 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     if (running) handlersRef.current?.takeOverIfActive()
   }, [running])
 
-  // A song change or a Listen start ends setup, as Cancel does.
+  // A song change or a Listen start ends setup, as Cancel does. Built-in songs share a null
+  // songId, so the song itself is watched too.
   useEffect(() => {
     handlersRef.current?.cancelIfActive()
-  }, [songId])
+  }, [song, songId])
   useEffect(
     () =>
       engine.subscribe((status) => {
