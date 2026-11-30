@@ -19,7 +19,7 @@ import {
 import { inLoop, isValidLoop, lapQuality, SpeedRamp, type LoopRamp, type LoopRange } from './loop'
 import type { Mode } from './modes'
 import { isSelected, type OtherNotes, type PracticeSelection } from './practice'
-import { NoteScheduler, SCHEDULE_AHEAD_S, type PlayableNote } from './scheduler'
+import { NoteScheduler, type PlayableNote } from './scheduler'
 import { countInLength, MetronomeScheduler, type MetronomeMode } from './metronome'
 import { TimedJudge } from './timed-judge'
 import { GROUP_EPSILON_BEATS, REPEAT_GUARD_S, WaitJudge } from './wait-judge'
@@ -75,7 +75,7 @@ interface Lap {
   mode: Mode
   notes: GameNote[]
   /** Notes this lap does not judge: they sound as accompaniment in Timed mode. */
-  others: GameNote[]
+  others: PlayableNote[]
   judge: Judge
   /** Timed laps: the lap's own timeline. */
   clock: SongClock
@@ -397,6 +397,10 @@ export class GameEngine {
       // A lap that has heard an event keeps its window, so no earlier strike is taken as its own.
       lap.openTime = lap.heard ? Math.max(lap.openTime, open) : open
       this.metronome.reset(lap.clock.beatAt(now), true)
+      if (this.accompanying) {
+        this.releaseSound()
+        this.resetAccompaniment(lap, this.accompaniment.sentKeys())
+      }
       this.publishExpected()
     }
     if (this.demoPlaying) this.changeListenSpeed(now)
@@ -405,12 +409,8 @@ export class GameEngine {
 
   /** Listen: the beat carries on. Notes already sent in the next window are not sent again. */
   private changeListenSpeed(now: number): void {
-    const sent = this.listenScheduler.keysWithin(now, now + SCHEDULE_AHEAD_S)
-    try {
-      this.clock.releaseAll()
-    } catch {
-      // the voice may already be torn down
-    }
+    const sent = this.listenScheduler.sentKeys()
+    this.releaseSound()
     this.songClock.setRate(now, this.bps())
     const beat = this.songClock.beatAt(now)
     this.listenScheduler.reset(this.demoNotes, beat, sent)
@@ -988,7 +988,7 @@ export class GameEngine {
     song: Song,
     startBeat: number,
     endBeat: number
-  ): { notes: GameNote[]; others: GameNote[]; judged: GameNote[] } {
+  ): { notes: GameNote[]; others: PlayableNote[]; judged: GameNote[] } {
     const notes = buildGameNotes(song, this.practice)
     if (this.loop !== null) {
       for (const n of notes) {
@@ -997,7 +997,9 @@ export class GameEngine {
     }
     return {
       notes,
-      others: notes.filter((n) => !n.scored),
+      others: notes
+        .filter((n) => !n.scored)
+        .map((n) => ({ m: n.m, s: n.s, d: n.d, key: n.id })),
       judged: notes.filter((n) => n.scored),
     }
   }
@@ -1089,15 +1091,23 @@ export class GameEngine {
     this.accompanying = true
   }
 
-  /** Starts the accompaniment of a lap at its start, or at the current beat if that is later. */
-  private resetAccompaniment(lap: Lap): void {
+  /**
+   * Starts the accompaniment of a lap at its start, or at the current beat if that is later.
+   * `sent` keeps the notes already sent in this lap from being sent again.
+   */
+  private resetAccompaniment(lap: Lap, sent?: ReadonlySet<string>): void {
     const now = this.clock.now()
-    this.accompaniment.reset(lap.others, Math.max(lap.clock.beatAt(now), lap.startBeat))
+    this.accompaniment.reset(lap.others, Math.max(lap.clock.beatAt(now), lap.startBeat), sent)
   }
 
   private stopAccompaniment(): void {
     if (!this.accompanying) return
     this.accompanying = false
+    this.releaseSound()
+  }
+
+  /** Stops every sound that is playing. */
+  private releaseSound(): void {
     try {
       this.clock.releaseAll()
     } catch {

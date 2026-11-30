@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { GameEngine } from '../../src/game/engine'
 import { rangeFromMeasures } from '../../src/game/loop'
+import { midiToFrequency } from '../../src/playback/clock'
 import { createSong } from '../../src/songs/model'
 import type { Hand, Song } from '../../src/songs/types'
 import { FakeClock, makeDriver } from './fakes'
@@ -140,6 +141,44 @@ describe('practice speed', () => {
     expect(clock.played).toHaveLength(NOTES.length)
   })
 
+  it('sends a slowed note once, and places later notes at their new times', () => {
+    // Note 60 is sent for 2.0 s. At 1.8 s the speed drops, so its beat moves to 2.6 s, and it
+    // is changed again at 2.1 s, before that new time. It must still be sent once.
+    const { clock, driver, engine } = setup(songOf(ONE_BEAT_NOTES))
+    expect(engine.startDemo()).toBeNull()
+    run(0, 1.8, clock, driver)
+    clock.time = 1.8
+    const releasedBeforeSlow = clock.released
+    engine.setSpeed(25)
+    expect(clock.released).toBeGreaterThan(releasedBeforeSlow)
+    run(1.82, 2.1, clock, driver)
+    clock.time = 2.1
+    const releasedBeforeFast = clock.released
+    engine.setSpeed(30)
+    expect(clock.released).toBeGreaterThan(releasedBeforeFast)
+    run(2.12, 4.5, clock, driver)
+    const sixty = clock.played.filter((p) => Math.abs(p.freq - midiToFrequency(60)) < 1e-6)
+    expect(sixty).toHaveLength(1)
+    // Note 61 starts at beat 1: beat -0.25 at 2.1 s, at 30% (0.6 beats a second), so 4.183 s.
+    const sixtyOne = clock.played.find((p) => Math.abs(p.freq - midiToFrequency(61)) < 1e-6)
+    expect(sixtyOne?.time).toBeCloseTo(2.1 + 1.25 / 0.6, 3)
+  })
+
+  it('forgets scheduled notes when Listen restarts', () => {
+    // Note 60 is sent in the first session. A new session plays it again, once.
+    const { clock, driver, engine } = setup(songOf(ONE_BEAT_NOTES))
+    expect(engine.startDemo()).toBeNull()
+    run(0, 1.8, clock, driver)
+    engine.stopDemo()
+    clock.time = 1.8
+    expect(engine.startDemo()).toBeNull()
+    clock.time = 1.85
+    engine.setSpeed(90)
+    run(1.86, 9, clock, driver)
+    const sixty = clock.played.filter((p) => Math.abs(p.freq - midiToFrequency(60)) < 1e-6)
+    expect(sixty).toHaveLength(2)
+  })
+
   it('changes accompaniment speed without duplicate notes', () => {
     const song = songOf([], [
       { name: 'Right', notes: [{ midi: 64, startBeat: 1, beats: 1, hand: 'right' }, { midi: 66, startBeat: 2, beats: 1, hand: 'right' }] },
@@ -156,6 +195,27 @@ describe('practice speed', () => {
     const sent = clock.played.map((p) => `${p.freq}@${p.time.toFixed(6)}`)
     expect(new Set(sent).size).toBe(sent.length)
     expect(clock.played.length).toBeGreaterThan(0)
+  })
+
+  it('releases and re-sends accompaniment once per note after a speed change', () => {
+    // Right hand (accompaniment): 64 is held for beats 0 to 4, and 66 starts on beat 3.
+    const song = songOf([], [
+      { name: 'Right', notes: [{ midi: 64, startBeat: 0, beats: 4, hand: 'right' }, { midi: 66, startBeat: 3, beats: 1, hand: 'right' }] },
+      { name: 'Left', notes: [{ midi: 60, startBeat: 0, beats: 1, hand: 'left' }] },
+    ])
+    const { clock, driver, engine } = setup(song)
+    engine.setPractice({ kind: 'hand', hand: 'left' })
+    engine.setOtherNotes('play')
+    engine.startPlay()
+    run(0, 3.6, clock, driver)
+    const released = clock.released
+    engine.setSpeed(50)
+    expect(clock.released).toBeGreaterThan(released)
+    run(3.62, 12, clock, driver)
+    const count = (midi: number) =>
+      clock.played.filter((p) => Math.abs(p.freq - midiToFrequency(midi)) < 1e-6).length
+    expect(count(64)).toBe(1)
+    expect(count(66)).toBe(1)
   })
 
   it('separates manual and automatic speed changes', () => {

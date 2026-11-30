@@ -18,10 +18,10 @@ export class NoteScheduler {
   private readonly play: (midi: number, time: number, duration: number) => void
   private notes: readonly PlayableNote[] = []
   private next = 0
-  /** Keys to leave out after a reset: notes already sent in the window before it. */
+  /** Keys to leave out after a reset: notes already sent in this lap or Listen session. */
   private skip: ReadonlySet<string> = new Set()
-  /** Keys and start times of notes sent, for the window before a reset. */
-  private sent: { key: string; time: number }[] = []
+  /** Every key sent in this lap or Listen session. The beat never moves back, so none is sent again. */
+  private sent = new Set<string>()
 
   constructor(play: (midi: number, time: number, duration: number) => void) {
     this.play = play
@@ -46,12 +46,12 @@ export class NoteScheduler {
     this.notes = notes
     this.next = lo
     this.skip = alreadyScheduled
+    this.sent = new Set(alreadyScheduled)
   }
 
-  /** Keys of notes sent to start within [now, until]: the ones a reset must not send again. */
-  keysWithin(now: number, until: number): Set<string> {
-    this.sent = this.sent.filter((e) => e.time >= now)
-    return new Set(this.sent.filter((e) => e.time <= until).map((e) => e.key))
+  /** Every key sent so far in this session; pass it to reset() to keep those notes from sending again. */
+  sentKeys(): ReadonlySet<string> {
+    return this.sent
   }
 
   /** `endBeat` is exclusive; note lengths stop there. */
@@ -74,7 +74,7 @@ export class NoteScheduler {
         0,
         Math.min(Math.max(end - startTime, MIN_DURATION_S), endTime - start)
       )
-      if (note.key !== undefined) this.sent.push({ key: note.key, time: start })
+      if (note.key !== undefined) this.sent.add(note.key)
       try {
         this.play(note.m, start, duration)
       } catch (err) {
