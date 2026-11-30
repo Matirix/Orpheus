@@ -96,6 +96,7 @@ interface Harness {
     setInputOffset: Mock
     getInputOffset: Mock
     subscribe: Mock
+    setDetected: Mock
   }
   clock: {
     time: number
@@ -121,6 +122,7 @@ function makeHarness(offset: number | null = null): Harness {
     }),
     getInputOffset: vi.fn(() => currentOffset),
     subscribe: vi.fn(() => () => {}),
+    setDetected: vi.fn(),
   }
   const clock = {
     time: 0,
@@ -504,6 +506,8 @@ describe('microphone setup panel', () => {
     }
     if (how === 'unmount') view.unmount()
     expect(harness.detector.stop).toHaveBeenCalledTimes(1)
+    // Setup's stop may leave a key lit, so the panel clears the keys itself.
+    expect(harness.engine.setDetected).toHaveBeenCalledWith(new Set())
   })
 
   it('releases only its own microphone run: Play takes over', async () => {
@@ -514,6 +518,8 @@ describe('microphone setup panel', () => {
     act(() => harness.detector.emitStarted(LABEL))
     expect(screen.getByRole('button', { name: 'Set up microphone' })).toBeTruthy()
     expect(harness.detector.stop).not.toHaveBeenCalled()
+    // Play's keys are Play's to show: setup must not clear them.
+    expect(harness.engine.setDetected).not.toHaveBeenCalled()
   })
 
   it('releases only its own microphone run: Play starts while setup has no mic', async () => {

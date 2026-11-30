@@ -338,6 +338,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
     if (micRef.current === 'off') return
     micRef.current = 'off'
     detectorRef.current?.stop()
+    // A stopped detector sends no more callbacks, so a key that was lit stays lit unless cleared here.
+    engine.setDetected(new Set())
   }
 
   function restoreDetection(): void {
