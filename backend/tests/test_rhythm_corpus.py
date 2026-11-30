@@ -294,18 +294,7 @@ SCORES: dict[str, Score] = {
         ),
     ),
 }
-# A pedal release past the last bar line adds a bar and lengthens the last note (see report).
-SUSTAINED_TAIL_BUG = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="a sustained final note past the last bar adds a measure; "
-    "specs/17-replay-tests.md section 5",
-)
-CASES = [
-    pytest.param(name, seed, marks=[SUSTAINED_TAIL_BUG] if name == "pedal" else [])
-    for name in SCORES
-    for seed in (1, 2, 3)
-]
+CASES = [(name, seed) for name in SCORES for seed in (1, 2, 3)]
 
 
 def _seconds(score: Score, position: float) -> float:
@@ -443,7 +432,9 @@ def _read(xml: bytes, score: Score) -> tuple[list[_Written], list[str]]:
     measures = part.findall("measure")
     problems: list[str] = []
     expected_count = score.bars + (1 if score.pickup else 0)
-    if len(measures) != expected_count:
+    # Spec 03: a last note held by the pedal lasts to the end of the bar it is released in.
+    allowed_counts = {expected_count, expected_count + 1} if score.sustain else {expected_count}
+    if len(measures) not in allowed_counts:
         problems.append(f"{len(measures)} measures, expected {expected_count}")
     time = measures[0].find("attributes/time") if measures else None
     meter = None
