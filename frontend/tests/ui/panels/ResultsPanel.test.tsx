@@ -187,6 +187,22 @@ describe('ResultsPanel', () => {
     expect(practiseRange).toHaveBeenLastCalledWith(0, 4)
   })
 
+  it('names a bar without a number by its position', () => {
+    const song: Song = {
+      ...twoBarSong(),
+      measures: [
+        { number: '', startBeat: 0, beats: 4 },
+        { number: '', startBeat: 4, beats: 4 },
+      ],
+    }
+    const { engine, practiseRange } = setup(song)
+    act(() => engine.end(logOf([entry('missed', 1), entry('missed', 5)])))
+    expect(screen.getByText('Bar 1: 0 of 1 correct')).toBeInTheDocument()
+    expect(screen.getByText('Bar 2: 0 of 1 correct')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Practise bar 2' }))
+    expect(practiseRange).toHaveBeenCalledWith(4, 8)
+  })
+
   it('shows extra notes in a bar with nothing judged', () => {
     const { engine, practiseRange } = setup()
     act(() =>

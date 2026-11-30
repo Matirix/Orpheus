@@ -24,10 +24,15 @@ function timingLine(median: number): string {
   return `Usually ${ms} ms ${median < 0 ? 'early' : 'late'}`
 }
 
-/** Bar numbers can repeat in the played order. A bar whose number appeared earlier is a repeat. */
+/**
+ * Bar numbers can repeat in the played order, and a bar whose number appeared earlier is a repeat.
+ * A bar with an empty number is named by its position, as the loop controls name it.
+ */
 function barLabel(bar: BarResult, song: Song): string {
-  const repeat = song.measures.some((m, i) => i < bar.index && m.number === bar.number)
-  return repeat ? `${bar.number} (repeat)` : bar.number
+  const base = (number: string, index: number) => (number === '' ? String(index + 1) : number)
+  const own = base(bar.number, bar.index)
+  const repeat = song.measures.some((m, i) => i < bar.index && base(m.number, i) === own)
+  return repeat ? `${own} (repeat)` : own
 }
 
 function barLine(bar: BarResult, label: string): string {
