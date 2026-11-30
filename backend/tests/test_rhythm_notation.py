@@ -1,8 +1,10 @@
 import itertools
+import xml.etree.ElementTree as ET
 
 import pytest
 
 from backend.app.rhythm import notation
+from backend.app.rhythm.musicxml import write_musicxml
 from backend.app.rhythm.notation import Symbol, SymbolPitch, Timeline
 from backend.app.rhythm.types import (
     ALLOWED_METERS,
@@ -12,6 +14,7 @@ from backend.app.rhythm.types import (
     Quantized,
     ScoreNote,
 )
+from backend.tests.test_rhythm_musicxml import _check_positions
 
 NORMAL_LENGTHS = {96, 72, 48, 36, 24, 18, 12, 6}
 
@@ -232,3 +235,159 @@ def test_gaps_repeats_and_held_notes_are_written_as_played():
     held = right_symbols([_note(0, 0, 60, midi=62), _note(1, 24, 48, midi=64)])
     assert (held[0].start, held[0].duration) == (0, 24)
     assert not held[0].pitches[0].tie_start
+
+
+@pytest.mark.parametrize(
+    ("notes", "held"),
+    [
+        # A bass note held through three later notes, all a fifth or more higher.
+        (
+            [
+                _note(0, 0, 96, 36, "left"),
+                _note(1, 24, 30, 48, "left"),
+                _note(2, 48, 54, 52, "left"),
+                _note(3, 72, 78, 50, "left"),
+            ],
+            {"n0"},
+        ),
+        # Released before the next bass note comes back: not a hold.
+        (
+            [
+                _note(0, 0, 40, 36, "left"),
+                _note(1, 24, 30, 48, "left"),
+                _note(2, 48, 54, 52, "left"),
+                _note(3, 72, 78, 50, "left"),
+            ],
+            set(),
+        ),
+        # The note under it is only 4 semitones higher.
+        (
+            [
+                _note(0, 0, 96, 36, "left"),
+                _note(1, 24, 30, 40, "left"),
+                _note(2, 48, 54, 52, "left"),
+                _note(3, 72, 78, 50, "left"),
+            ],
+            set(),
+        ),
+        # The same note in the right hand stays in voice 1.
+        (
+            [
+                _note(0, 0, 96, 36, "right"),
+                _note(1, 24, 30, 48, "right"),
+                _note(2, 48, 54, 52, "right"),
+                _note(3, 72, 78, 50, "right"),
+            ],
+            set(),
+        ),
+    ],
+    ids=["held", "short", "too-close", "right-hand"],
+)
+def test_adds_only_clear_bass_holds(notes, held):
+    score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+
+    held_ids = {
+        p.note_id
+        for line in score.voices
+        if line.voice == 2
+        for s in line.symbols
+        for p in s.pitches
+    }
+    assert held_ids == held
+    for line in score.voices:
+        if line.voice == 1:
+            cursor = 0
+            for symbol in line.symbols:
+                assert symbol.start == cursor
+                cursor += symbol.duration
+            assert cursor == score.bars * 96
+
+
+def test_held_bass_leaves_a_rest_in_the_main_voice():
+    # n3 moves to voice 2 because it is held; the main voice must rest where n3 was,
+    # rather than tie the note before it (n2) into bar 2.
+    notes = [
+        _note(0, 0, 96, 36, "left"),
+        _note(1, 24, 48, 48, "left"),
+        _note(2, 48, 72, 52, "left"),
+        _note(3, 72, 102, 55, "left"),
+        _note(4, 96, 192, 36, "left"),
+        _note(5, 120, 144, 48, "left"),
+        _note(6, 144, 168, 52, "left"),
+        _note(7, 168, 192, 55, "left"),
+    ]
+    score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+    left = {line.voice: line.symbols for line in score.voices if line.hand == "left"}
+
+    n3 = [s for s in left[1] if s.start == 72]
+    assert len(n3) == 1
+    assert (n3[0].duration, n3[0].pitches[0].tie_start) == (24, False)
+    rest = next(s for s in left[1] if s.start == 96)
+    assert (rest.duration, rest.pitches) == (24, ())
+    assert [(s.start, s.duration, s.pitches[0].symbol_id) for s in left[2]] == [
+        (0, 96, "n0"),
+        (96, 96, "n4"),
+    ]
+
+
+HOLD_CASES = [
+    # Released less than one beat after the next group.
+    ([(0, 0, 30, 36), (1, 12, 18, 48), (2, 24, 27, 52)], []),
+    # Only one later group.
+    ([(0, 0, 96, 36), (1, 48, 96, 48)], []),
+    # The later groups are in the next bar.
+    ([(0, 0, 24, 60), (1, 72, 168, 36), (2, 96, 120, 48), (3, 120, 144, 52)], []),
+    # The next candidate leaves too few groups for n0.
+    (
+        [(0, 0, 96, 36), (1, 24, 30, 48), (2, 48, 96, 43), (3, 72, 78, 52), (4, 84, 90, 52)],
+        [(48, 48, "n2")],
+    ),
+    # Each held note ends at the next held note.
+    (
+        [
+            (0, 0, 96, 36),
+            (1, 12, 18, 48),
+            (2, 24, 30, 48),
+            (3, 48, 96, 43),
+            (4, 60, 66, 52),
+            (5, 72, 78, 52),
+        ],
+        [(0, 48, "n0"), (48, 48, "n3")],
+    ),
+    # A held note ends at its release.
+    ([(0, 0, 78, 36), (1, 24, 30, 48), (2, 48, 54, 52)], [(0, 72, "n0"), (72, 6, "n0t1")]),
+    # A held note ends at the barline.
+    ([(0, 0, 150, 36), (1, 24, 30, 48), (2, 48, 54, 52)], [(0, 96, "n0")]),
+]
+
+
+@pytest.mark.parametrize(("raw", "expected"), HOLD_CASES)
+def test_bass_hold_rules(raw, expected):
+    notes = [_note(index, start, release, midi, "left") for index, start, release, midi in raw]
+    score = notation.notate(Quantized(notes, frozenset(), 0), _grid())
+
+    voice2 = [line for line in score.voices if line.hand == "left" and line.voice == 2]
+    symbols = voice2[0].symbols if voice2 else []
+    assert [(s.start, s.duration, s.pitches[0].symbol_id) for s in symbols] == expected
+
+    first_ids = [
+        pitch.symbol_id
+        for line in score.voices
+        for symbol in line.symbols
+        for pitch in symbol.pitches
+        if "t" not in pitch.symbol_id
+    ]
+    assert sorted(first_ids) == sorted(f"n{index}" for index in range(len(notes)))
+
+    root = ET.fromstring(write_musicxml(score))
+    for measure in root.findall("part/measure"):
+        totals: dict[str, int] = {}
+        for child in measure:
+            if child.tag not in ("note", "forward"):
+                continue
+            if child.tag == "note" and child.find("chord") is not None:
+                continue
+            voice = child.findtext("voice")
+            totals[voice] = totals.get(voice, 0) + int(child.findtext("duration"))
+        assert all(total == 96 for total in totals.values()), totals
+        _check_positions(measure, 96)

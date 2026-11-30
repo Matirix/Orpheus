@@ -71,6 +71,36 @@ def test_score_upload_preserves_bytes():
         (b"<!DOCTYPE a><!DOCTYPE b><score-partwise/>", False),
         (b"<!DOCTYPE score-partwise [ <!ELEMENT x ANY> ]><score-partwise/>", False),
         (b"<score-partwise/>" + b" " * (5 * 1024 * 1024), False),
+        (b'<!-- <!ENTITY a "b"> --><score-partwise/>', True),
+        (b'<?xml version="1.0"?><!-- x --><!ENTITY a "b"><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise <!-- --> [<!ENTITY a "b">]><score-partwise/>', False),
+        (b"<!-- x --><!DOCTYPE score-partwise [ ]><score-partwise/>", False),
+        (b'<score-partwise/><![CDATA[ ]]><!ENTITY a "b">', False),
+        (b'<?pi <!ENTITY a "b"> ?><score-partwise/>', True),
+        (
+            b'<!-- <!ENTITY a "b"> --><!DOCTYPE score-partwise SYSTEM "x.dtd"><score-partwise/>',
+            True,
+        ),
+        (b'<!DOCTYPE score-partwise SYSTEM "<!--" [ <!----> ]><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise SYSTEM "<![CDATA[" [<!ENTITY a "b">]><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise SYSTEM ">" [ ]><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise SYSTEM "<![CDATA["><score-partwise/>', True),
+        (b'<!DOCTYPE score-partwise SYSTEM "a[b>"><score-partwise/>', True),
+        (
+            (
+                b'<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN"'
+                b' "http://www.musicxml.org/dtds/partwise.dtd"><score-partwise/>'
+            ),
+            True,
+        ),
+        (b'<score-partwise><![CDATA[<!ENTITY a "b">]]></score-partwise>', True),
+        (
+            (
+                b'<?xml version="1.0"?><!-- c --><!DOCTYPE score-partwise SYSTEM "x.dtd">'
+                b"<?pi ok?><score-partwise/>"
+            ),
+            True,
+        ),
     ],
 )
 def test_score_validation(content, accepted):
@@ -113,8 +143,12 @@ def test_uploads_never_change_transcriptions(work_dir: Path, generated_score: bo
         )
 
     assert status == 200
-    assert json.loads(body)["id"] == "abc123def456"
+    saved = json.loads(body)["id"]
+    assert saved != "abc123def456"
     assert _folder_files(folder) == before
+    payload = "score.musicxml" if upload == "score" else "song.json"
+    assert (work_dir / saved / payload).is_file()
+    assert (work_dir / saved / store.SIDECAR).is_file()
 
 
 def _save(kind: str, title: str) -> str:
@@ -231,11 +265,11 @@ def test_generated_score_is_a_protected_draft(work_dir: Path):
         body = SCORE if "scores" in path else b'{"bpm": 90, "bar": 4, "parts": []}'
         status, _, reply = request(main.app, "POST", path, body=body)
         assert status == 200
-        assert json.loads(reply)["id"] == "gen000000001"
+        assert json.loads(reply)["id"] != "gen000000001"
     assert _folder_files(folder) == before
 
 
-@pytest.mark.parametrize("status", ["queued", "running"])
+@pytest.mark.parametrize("status", ["queued", "running", "error"])
 @pytest.mark.parametrize("upload", ["score", "song"])
 def test_upload_never_joins_an_unfinished_conversion(work_dir: Path, status: str, upload: str):
     busy = work_dir / "busy000000001"
@@ -289,3 +323,40 @@ def test_upload_prefers_its_own_folder_over_a_transcription(
     assert _save(upload, "Clair") == first
     assert (work_dir / first / payload).read_bytes() != b"old"
     assert _folder_files(conversion) == before
+
+
+@pytest.mark.parametrize(
+    ("path", "detail"),
+    [
+        ("/api/songs?title=Clair", "That is not a song."),
+        ("/api/jobs", None),
+    ],
+)
+def test_deeply_nested_json_is_a_bad_request(work_dir: Path, path: str, detail):
+    status, _, reply = request(
+        main.app,
+        "POST",
+        path,
+        headers=[("Content-Type", "application/json")],
+        body=b"[" * 200000,
+    )
+
+    assert status == 400
+    assert "detail" in json.loads(reply)
+    if detail is not None:
+        assert json.loads(reply)["detail"] == detail
+    assert list(work_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("upload", ["score", "song"])
+def test_upload_never_uses_a_running_conversion_with_a_midi(work_dir: Path, upload: str):
+    busy = work_dir / "busy000000002"
+    busy.mkdir()
+    (busy / "out.mid").write_bytes(b"MThd")
+    store.write_json(busy / store.SIDECAR, {"title": "Clair", "status": "running"})
+    before = _folder_files(busy)
+
+    saved = _save(upload, "Clair")
+
+    assert saved != "busy000000002"
+    assert _folder_files(busy) == before

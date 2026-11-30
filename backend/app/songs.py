@@ -7,12 +7,12 @@ song that is.
 """
 
 import contextlib
-import re
 import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from xml.parsers import expat
 
 from .config import MAX_SCORE_BYTES, WORK_DIR
 from .store import (
@@ -34,17 +34,8 @@ MEDIA_TYPES = {
 
 # Two saves under one title must resolve to the same folder, one after another.
 library_lock = threading.Lock()
-
-# An XML declaration and processing instructions, then one DOCTYPE without an
-# internal subset, then the root element, which must be score-partwise. Each
-# instruction stops at its first "?>", so no input can be split in many ways.
-_INSTRUCTION = r"<\?(?:(?!\?>).)*\?>\s*"
-_PROLOG = re.compile(
-    rf"\A\s*(?:{_INSTRUCTION})*"
-    rf"(?:<!DOCTYPE[^\[<>]*>\s*(?:{_INSTRUCTION})*)?"
-    r"<score-partwise[\s/>]",
-    re.DOTALL,
-)
+# A conversion in these states owns its folder, so an upload never takes it.
+UNUSABLE_STATUSES = ("queued", "running", "error")
 
 
 def _title_of(path: Path, meta: dict[str, Any]) -> str:
@@ -89,32 +80,30 @@ def find_song(song_id: str) -> tuple[Path, str] | None:
 
 
 def _folder_for_title(title: str) -> Path | None:
-    """The folder named `title`, if any. An upload's own folder wins over a transcription's."""
+    """An upload's own folder named `title`, if any.
+
+    A transcription (one with a MIDI) is never returned, and neither is a
+    conversion that is still queued or running, or that failed.
+    """
     if not WORK_DIR.is_dir():
         return None
-    transcription = None
     for path in sorted(WORK_DIR.iterdir()):
-        if not path.is_dir():
+        if not path.is_dir() or (path / "out.mid").is_file():
             continue
         meta = read_json(path / SIDECAR) or {}
-        # A conversion still owns its folder before its MIDI exists.
-        if meta.get("status") in ("queued", "running") and not (path / "out.mid").is_file():
+        if meta.get("status") in UNUSABLE_STATUSES:
             continue
-        if _title_of(path, meta) != title:
-            continue
-        if not (path / "out.mid").is_file():
+        if _title_of(path, meta) == title:
             return path
-        transcription = transcription or path
-    return transcription
+    return None
 
 
 def save_song(title: str, song: dict[str, Any]) -> str:
     """Store a parsed song under `title` and return the folder it lives in.
 
-    The library is keyed by name, so the same title resolves to one folder
-    rather than piling up copies. A transcription owns its folder: its MIDI is
-    the better artifact, so an upload stored under the same name leaves it
-    alone instead of replacing it.
+    The library is keyed by name, so the same title resolves to one upload
+    folder rather than piling up copies. A transcription is never written to:
+    an upload with its name gets a folder of its own.
     """
     return _save(title, "song.json", json_bytes(song), "score.musicxml", {})
 
@@ -133,8 +122,6 @@ def _save(title: str, name: str, content: bytes, other: str, extra: dict[str, An
     title = title.strip() or "Untitled song"
     with library_lock:
         path, created = _owned_folder(title)
-        if (path / "out.mid").is_file():
-            return path.name
         try:
             write_bytes(path / name, content)
         except OSError:
@@ -149,7 +136,7 @@ def _save(title: str, name: str, content: bytes, other: str, extra: dict[str, An
 
 
 def _owned_folder(title: str) -> tuple[Path, bool]:
-    """The folder named `title`, made if needed, and whether this call made it.
+    """An upload folder named `title`, made if needed, and whether this call made it.
 
     Caller holds library_lock.
     """
@@ -179,10 +166,10 @@ def _write_record(path: Path, title: str, extra: dict[str, Any]) -> None:
 
 
 def validate_score(content: bytes) -> bool:
-    """Whether these bytes look like a partwise MusicXML score.
+    """Whether these bytes are a partwise MusicXML score with no DTD subset or entities.
 
-    Nothing is parsed as XML and no DTD is opened or fetched. The browser checks
-    that the XML is well formed.
+    expat reads the document. It refuses an internal DTD subset and any entity
+    declaration, and it never opens an external file. The browser checks the rest.
     """
     if not 0 < len(content) <= MAX_SCORE_BYTES:
         return False
@@ -192,25 +179,37 @@ def validate_score(content: bytes) -> bool:
         return False
     if "\x00" in text:
         return False
-    # Comments are removed from this copy only; the stored bytes are unchanged.
-    checked = _without_comments(text)
-    if re.search(r"<!ENTITY", checked, re.IGNORECASE):
+    return _is_plain_score(text.encode("utf-8"))
+
+
+class _Refused(Exception):
+    """A declaration that makes the score unsafe to open."""
+
+
+def _is_plain_score(utf8: bytes) -> bool:
+    roots: list[str] = []
+
+    def refuse_subset(_name, _sysid, _pubid, has_internal_subset):
+        if has_internal_subset:
+            raise _Refused
+
+    def refuse_entity(*_args):
+        raise _Refused
+
+    def first_element(name, _attributes):
+        if not roots:
+            roots.append(name)
+
+    # The bytes are UTF-8 already, so the declaration in the file is ignored.
+    parser = expat.ParserCreate(encoding="utf-8")
+    parser.StartDoctypeDeclHandler = refuse_subset
+    parser.EntityDeclHandler = refuse_entity
+    parser.StartElementHandler = first_element
+    try:
+        parser.Parse(utf8, True)
+    except (expat.ExpatError, _Refused):
         return False
-    return _PROLOG.match(checked) is not None
-
-
-def _without_comments(text: str) -> str:
-    """The text with every XML comment removed; an unclosed one runs to the end."""
-    kept: list[str] = []
-    pos = 0
-    while (start := text.find("<!--", pos)) >= 0:
-        kept.append(text[pos:start])
-        end = text.find("-->", start + 4)
-        if end < 0:
-            return "".join(kept)
-        pos = end + 3
-    kept.append(text[pos:])
-    return "".join(kept)
+    return roots == ["score-partwise"]
 
 
 def _decode(content: bytes) -> str:

@@ -27,6 +27,7 @@ from .jobs import (
     prepare_upload,
     start_upload,
 )
+from .rhythm.api import router as rhythm_router
 from .security import OriginGuard, read_limited
 from .songs import (
     MEDIA_TYPES,
@@ -120,7 +121,7 @@ async def save_song_endpoint(request: Request, title: str = Query(..., min_lengt
     body = await read_limited(request, MAX_JSON_BYTES)
     try:
         song = json.loads(body.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(status_code=400, detail="That is not a song.")
     if not validate_song(song):
         raise HTTPException(status_code=400, detail="That is not a song.")
@@ -195,6 +196,8 @@ async def upload_audio(
         raise
     return {"id": job_id}
 
+
+app.include_router(rhythm_router)
 
 frontend_dist = APP_DIR / "frontend" / "dist"
 if frontend_dist.exists():

@@ -638,10 +638,57 @@ function compareNotes(a: Note, b: Note): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
+/**
+ * Whether the prolog declares an internal DTD subset, which can declare entities. Follows the XML
+ * grammar: whitespace, processing instructions and comments are skipped, and a quoted literal in a
+ * DOCTYPE is opaque. The first other markup is the root element, and the scan stops there.
+ */
+function declaresEntities(source: string): boolean {
+  let pos = 0
+  for (;;) {
+    while (pos < source.length && ' \t\r\n'.includes(source.charAt(pos))) pos++
+    if (source.startsWith('<?', pos)) {
+      const end = source.indexOf('?>', pos + 2)
+      if (end < 0) return false
+      pos = end + 2
+    } else if (source.startsWith('<!--', pos)) {
+      const end = source.indexOf('-->', pos + 4)
+      if (end < 0) return false
+      pos = end + 3
+    } else if (source.startsWith('<!DOCTYPE', pos)) {
+      const doctype = skipDoctype(source, pos + '<!DOCTYPE'.length)
+      if (doctype === null) return false
+      if (doctype.subset) return true
+      pos = doctype.end
+    } else {
+      return false
+    }
+  }
+}
+
+/** Reads a DOCTYPE to its `>`. `subset` is true at a `[` outside any quoted literal; null if unterminated. */
+function skipDoctype(source: string, start: number): { subset: boolean; end: number } | null {
+  let i = start
+  while (i < source.length) {
+    const c = source.charAt(i)
+    if (c === '"' || c === "'") {
+      const close = source.indexOf(c, i + 1)
+      if (close < 0) return null
+      i = close + 1
+    } else if (c === '[') {
+      return { subset: true, end: i }
+    } else if (c === '>') {
+      return { subset: false, end: i + 1 }
+    } else {
+      i++
+    }
+  }
+  return null
+}
+
 export function parseMusicXML(text: string): Song {
   const source = text.replace(/^\uFEFF/, '')
-  // Comments may mention an entity, so they are removed from the copy that is checked.
-  if (/<!ENTITY/i.test(source.replace(/<!--[\s\S]*?-->/g, ''))) throw new Error(INVALID_FILE)
+  if (declaresEntities(source)) throw new Error(INVALID_FILE)
 
   const doc = new DOMParser().parseFromString(source, 'application/xml')
   if (doc.querySelector('parsererror')) throw new Error(INVALID_FILE)

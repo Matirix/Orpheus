@@ -56,11 +56,15 @@ def test_an_upload_does_not_replace_a_transcription(work_dir: Path):
         {"title": "Clair de Lune", "status": "done", "created": "2026-10-03T07:00:00+00:00"},
     )
 
-    assert songs.save_song("Clair de Lune", SONG) == "abc123def456"
+    saved = songs.save_song("Clair de Lune", SONG)
+
+    # the upload gets a folder of its own; the transcription is untouched
+    assert saved != "abc123def456"
     assert (transcribed / "out.mid").read_bytes() == b"MThd"
     assert not (transcribed / "song.json").exists()
-    # the folder still reads as the transcription, not as the upload
-    assert songs.list_songs()[0]["kind"] == "midi"
+    assert (work_dir / saved / "song.json").is_file()
+    kinds = {row["id"]: row["kind"] for row in songs.list_songs()}
+    assert kinds == {"abc123def456": "midi", saved: "song"}
 
 
 def test_find_song_returns_the_payload_and_its_kind(work_dir: Path):

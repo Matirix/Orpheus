@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from .types import TICKS, BeatGrid, Hand, Meter, Quantized, ScoreNote
 
 MID_BAR_4_4 = 48
+HOLD_INTERVAL = 5  # a held bass note sits at least this many semitones below the notes under it
 BEAM_LEVELS = {"eighth": 1, "16th": 2}
 NORMAL_TYPES = {
     96: ("whole", 0),
@@ -309,6 +310,7 @@ def notate(quantized: Quantized, grid: BeatGrid) -> DraftScore:
     notes = [
         replace(n, start=n.start - origin, release=n.release - origin) for n in quantized.notes
     ]
+    _hold_bass_notes(notes, timeline)
 
     # Both main voices always exist, so a silent hand still gets its measure rests.
     lines: dict[tuple[str, int], list[ScoreNote]] = {("left", 1): [], ("right", 1): []}
@@ -321,9 +323,14 @@ def notate(quantized: Quantized, grid: BeatGrid) -> DraftScore:
     for (hand, voice), line_notes in sorted(lines.items()):
         symbols: list[Symbol] = []
         for group_start, group in _groups_by_start(line_notes):
-            end = _written_end(
-                group, group_start, _next_start(line_notes, group_start), timeline, triplets
-            )
+            if voice == 2:
+                following = _next_start(line_notes, group_start)
+                end = _held_end(group, group_start, following, timeline, triplets)
+            else:
+                # A held bass note also ends the note before it in voice 1.
+                hand_notes = [n for n in notes if n.hand == hand]
+                following = _next_start(hand_notes, group_start)
+                end = _written_end(group, group_start, following, timeline, triplets)
             for note in group:
                 weighted.append((note.source.midi, end - group_start))
             symbols.extend(_note_symbols(group, group_start, end, timeline, triplets))
@@ -367,17 +374,84 @@ def _written_end(
 ) -> int:
     latest = max(n.release for n in group)
     if limit is None:
-        bar = timeline.bar_at(max(start, latest - 1))
-        limit = timeline.bar_start(bar) + timeline.bar_length(bar)
+        limit = _bar_end(timeline, max(start, latest - 1))
     end = limit
     gap = limit - latest
     if latest <= limit - 12 and gap >= (limit - start) / 2:
-        beat = timeline.meter.beat_ticks
-        step = 8 if latest // beat in triplets else 6
-        rounded = math.floor(latest / step + 0.5) * step
-        min_step = 8 if start // beat in triplets else 6
-        end = min(max(rounded, start + min_step), limit)
+        end = _rounded_release(start, latest, limit, timeline, triplets)
     return end
+
+
+def _held_end(
+    group: list[ScoreNote],
+    start: int,
+    following: int | None,
+    timeline: Timeline,
+    triplets: frozenset[int],
+) -> int:
+    """A held bass note lasts until its release, the end of its bar, or the next held note."""
+    limit = _bar_end(timeline, start)
+    if following is not None:
+        limit = min(limit, following)
+    return _rounded_release(start, max(n.release for n in group), limit, timeline, triplets)
+
+
+def _rounded_release(
+    start: int, latest: int, limit: int, timeline: Timeline, triplets: frozenset[int]
+) -> int:
+    beat = timeline.meter.beat_ticks
+    step = 8 if latest // beat in triplets else 6
+    rounded = math.floor(latest / step + 0.5) * step
+    min_step = 8 if start // beat in triplets else 6
+    return min(max(rounded, start + min_step), limit)
+
+
+def _bar_end(timeline: Timeline, tick: int) -> int:
+    bar = timeline.bar_at(tick)
+    return timeline.bar_start(bar) + timeline.bar_length(bar)
+
+
+def _hold_bass_notes(notes: list[ScoreNote], timeline: Timeline) -> None:
+    """Move clear, sustained left-hand bass notes to voice 2. Changes `notes` in place."""
+    beat = timeline.meter.beat_ticks
+    left: dict[int, list[ScoreNote]] = {}
+    for note in notes:
+        if note.hand == "left" and note.voice == 1:
+            left.setdefault(note.start, []).append(note)
+    starts = sorted(left)
+
+    # Pass 1: every rule except the limit set by the next held note.
+    candidates: list[ScoreNote] = []
+    for i, start in enumerate(starts[:-1]):
+        bass = min(left[start], key=lambda n: n.source.midi)
+        if bass.release < starts[i + 1] + beat:
+            continue
+        if _holds(bass, min(bass.release, _bar_end(timeline, start)), left, starts):
+            candidates.append(bass)
+
+    # Pass 2: test each candidate again, with the next candidate as its limit.
+    held: list[ScoreNote] = []
+    for k, bass in enumerate(candidates):
+        limit = min(bass.release, _bar_end(timeline, bass.start))
+        if k + 1 < len(candidates):
+            limit = min(limit, candidates[k + 1].start)
+        if _holds(bass, limit, left, starts):
+            held.append(bass)
+
+    for bass in held:
+        bass.voice = 2
+
+
+def _holds(
+    bass: ScoreNote, limit: int, left: dict[int, list[ScoreNote]], starts: list[int]
+) -> bool:
+    """At least two left-hand groups start during the hold, all at least HOLD_INTERVAL higher."""
+    inside = [start for start in starts if bass.start < start < limit]
+    if len(inside) < 2:
+        return False
+    return all(
+        n.source.midi >= bass.source.midi + HOLD_INTERVAL for start in inside for n in left[start]
+    )
 
 
 def _note_symbols(

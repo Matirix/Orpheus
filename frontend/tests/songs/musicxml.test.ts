@@ -109,3 +109,33 @@ describe('musicxml parser', () => {
     expect(stated.bpmTrusted).toBe(true)
   })
 })
+
+const INVALID = "That doesn't look like valid MusicXML."
+const BODY = `<score-partwise>
+  <part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part>
+</score-partwise>`
+
+describe('musicxml entity check', () => {
+  it.each([
+    ['an internal DTD subset', `<!DOCTYPE score-partwise [ ]>\n${BODY}`],
+    ['an entity declared in the DTD subset', `<!DOCTYPE score-partwise [<!ENTITY a "b">]>\n${BODY}`],
+    ['a subset hidden behind a CDATA-like literal', `<!DOCTYPE score-partwise SYSTEM "<![CDATA[" [<!ENTITY a "b">]>\n${BODY}`],
+    ['a subset after a quoted ">"', `<!DOCTYPE score-partwise SYSTEM ">" [ ]>\n${BODY}`],
+    ['a subset hidden behind a quoted comment start', `<!DOCTYPE score-partwise SYSTEM "<!--" [ <!----> ]>\n${BODY}`],
+    ['an entity after a processing instruction in the prolog', `<?pi ?><!DOCTYPE score-partwise [<!ENTITY a "b">]>\n${BODY}`],
+  ])('rejects %s', (_, xml) => {
+    expect(() => parseMusicXML(xml)).toThrow(INVALID)
+  })
+
+  it.each([
+    ['a comment before the DOCTYPE that mentions an entity', `<!-- <!ENTITY a "b"> -->\n<!DOCTYPE score-partwise SYSTEM "x.dtd">\n${BODY}`],
+    ['a comment before the root that mentions an entity', `<!-- <!ENTITY a "b"> -->\n${BODY}`],
+    ['entity text inside a CDATA section', BODY.replace('<part-name>Test</part-name>', '<part-name><![CDATA[<!ENTITY a "b">]]></part-name>')],
+    ['a normal PUBLIC header', `<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n${BODY}`],
+    ['a SYSTEM literal containing ">" and "["', `<!DOCTYPE score-partwise SYSTEM "a>[b">\n${BODY}`],
+    ['a SYSTEM literal containing "<![CDATA["', `<!DOCTYPE score-partwise SYSTEM "<![CDATA[">\n${BODY}`],
+  ])('accepts %s', (_, xml) => {
+    parseChecked(xml)
+  })
+})
