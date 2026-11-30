@@ -5,6 +5,30 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { songServer, stubFetch } from '../helpers/songServer'
 import { library } from '../../src/songs/library'
+import { createSong } from '../../src/songs/model'
+
+// A two-hand score: a bass note and a treble note, so the practise menu offers each hand.
+vi.mock('../../src/songs/musicxml', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/songs/musicxml')>()
+  return {
+    ...real,
+    parseMusicXML: () =>
+      createSong({
+        source: 'musicxml',
+        bpm: 120,
+        bpmTrusted: true,
+        parts: [
+          {
+            name: 'Piano',
+            notes: [
+              { midi: 36, startBeat: 0, beats: 1, hand: 'left' },
+              { midi: 84, startBeat: 0, beats: 1, hand: 'right' },
+            ],
+          },
+        ],
+      }),
+  }
+})
 
 // The detector and the sound are replaced: these tests look at the layout and at the wake lock.
 const detector = vi.hoisted(() => ({ startError: null as Error | null, hang: false }))
@@ -194,7 +218,7 @@ describe('iPad layout', () => {
   })
 
   it('keeps a stable song range', async () => {
-    const { container } = render(<Orpheus />)
+    const { container, unmount } = render(<Orpheus />)
     const range = keyCount(container)
     expect(range).toBeLessThan(88)
 
@@ -203,6 +227,29 @@ describe('iPad layout', () => {
 
     fireEvent.click(screen.getByLabelText('Show all 88 keys'))
     expect(keyCount(container)).toBe(range)
+
+    // Choosing a hand to practise keeps the same keys.
+    // Selecting a score remounts the keys for its range; choosing a hand must not.
+    library.invalidate('song1')
+    const server = songServer()
+    await server.handle('/api/scores?title=Hands', { method: 'POST', body: '<score-partwise/>' })
+    stubFetch(server.handle)
+    unmount()
+    const { container: hands } = render(<Orpheus />)
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Hands' })).toBeTruthy())
+    fireEvent.change(screen.getByLabelText(/Song/i), {
+      target: { value: (screen.getByRole('option', { name: 'Hands' }) as HTMLOptionElement).value },
+    })
+    // Bass A (36) less three semitones, to treble C (84) plus three semitones.
+    await waitFor(() => expect(keyCount(hands)).toBe(56))
+    const keys = () => Array.from(hands.querySelectorAll('.keyboard .key')).map((k) => k.getAttribute('data-midi'))
+    const before = keys()
+    expect(before[0]).toBe('33')
+    expect(before[before.length - 1]).toBe('88')
+
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:right' } })
+    expect((screen.getByLabelText(/Practise/i) as HTMLSelectElement).value).toBe('hand:right')
+    expect(keys()).toEqual(before)
   })
 
   it('changes views without losing the instrument', () => {
