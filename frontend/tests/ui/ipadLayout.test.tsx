@@ -1,0 +1,202 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Orpheus } from '../../src/ui/Orpheus'
+import { songServer, stubFetch } from '../helpers/songServer'
+
+// The detector and the sound are replaced: these tests look at the layout and at the wake lock.
+vi.mock('../../src/audio/basic-pitch-detector', () => ({
+  BasicPitchDetector: class {
+    preload = async () => {}
+    start = async () => {}
+    stop = () => {}
+    dispose = () => {}
+    onNotes = () => () => {}
+    onEvent = () => () => {}
+    onProgress = () => () => {}
+    onLevel = () => () => {}
+    onStarted = () => () => {}
+    onInterrupted = () => () => {}
+    setExpected = () => {}
+    getDiagnostics = () => ({})
+  },
+}))
+vi.mock('tone', () => ({ setContext: vi.fn() }))
+vi.mock('../../src/playback/sampler', () => ({
+  loadVoice: vi.fn(async () => ({
+    voice: { triggerAttackRelease: vi.fn(), releaseAll: vi.fn(), dispose: vi.fn() },
+    sampled: true,
+  })),
+}))
+
+const VIEW_KEY = 'orpheus.view.v1'
+const FULL_KEY = 'orpheus.fullKeyboard.v1'
+
+function keyCount(container: HTMLElement): number {
+  return container.querySelectorAll('.keyboard .key').length
+}
+
+function elementOf(container: HTMLElement, selector: string): HTMLElement {
+  const el = container.querySelector(selector)
+  if (!(el instanceof HTMLElement)) throw new Error(`no ${selector}`)
+  return el
+}
+
+/** The body of the first rule whose selector is exactly `selector`. Empty if there is none. */
+function ruleOf(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))
+  return match?.[1] ?? ''
+}
+
+beforeEach(() => {
+  window.localStorage.clear()
+  HTMLCanvasElement.prototype.getContext = vi.fn(
+    () => null
+  ) as unknown as HTMLCanvasElement['getContext']
+  stubFetch(songServer().handle)
+  // The page is visible unless a test says otherwise.
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  Reflect.deleteProperty(navigator, 'wakeLock')
+})
+
+describe('iPad layout', () => {
+  it('uses Wake Lock only for Play', async () => {
+    const sentinel = { release: vi.fn(async () => {}), addEventListener: vi.fn() }
+    const request = vi.fn(async () => sentinel)
+    Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true })
+
+    render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+
+    // Listen takes the sound instead, and the lock is released first.
+    fireEvent.click(screen.getByRole('button', { name: 'Listen' }))
+    await waitFor(() => expect(sentinel.release).toHaveBeenCalled())
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the page usable when Wake Lock fails', async () => {
+    // Play needs an audio context; jsdom has none.
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        state = 'running'
+        currentTime = 0
+        sampleRate = 48000
+        resume = async () => {}
+        close = async () => {}
+      }
+    )
+    const request = vi.fn(async () => {
+      throw new Error('denied')
+    })
+    Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true })
+
+    render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    // Play still starts, so the button now stops it.
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+  })
+
+  it('keeps a stable song range', async () => {
+    const { container } = render(<Orpheus />)
+    const range = keyCount(container)
+    expect(range).toBeLessThan(88)
+
+    fireEvent.click(screen.getByLabelText('Show all 88 keys'))
+    expect(keyCount(container)).toBe(88)
+
+    fireEvent.click(screen.getByLabelText('Show all 88 keys'))
+    expect(keyCount(container)).toBe(range)
+  })
+
+  it('changes views without losing the instrument', () => {
+    const { container } = render(<Orpheus />)
+    const keys = keyCount(container)
+    const view = screen.getByLabelText('View') as HTMLSelectElement
+
+    fireEvent.change(view, { target: { value: 'score' } })
+    expect(elementOf(container, '.falling-canvas').hidden).toBe(true)
+    expect(elementOf(container, '.score-area').hidden).toBe(false)
+    expect(keyCount(container)).toBe(keys)
+
+    fireEvent.change(view, { target: { value: 'falling' } })
+    expect(elementOf(container, '.score-area').hidden).toBe(true)
+    expect(elementOf(container, '.falling-canvas').hidden).toBe(false)
+    // Hidden areas are kept, and the keyboard never goes away.
+    expect(container.querySelector('canvas.staff-canvas')).toBeTruthy()
+    expect(keyCount(container)).toBe(keys)
+  })
+
+  it('restores display choices safely', () => {
+    window.localStorage.setItem(VIEW_KEY, 'falling')
+    window.localStorage.setItem(FULL_KEY, 'true')
+    const saved = render(<Orpheus />)
+    expect((screen.getByLabelText('View') as HTMLSelectElement).value).toBe('falling')
+    expect(keyCount(saved.container)).toBe(88)
+    saved.unmount()
+
+    window.localStorage.setItem(VIEW_KEY, 'sideways')
+    window.localStorage.setItem(FULL_KEY, 'maybe')
+    const invalid = render(<Orpheus />)
+    expect((screen.getByLabelText('View') as HTMLSelectElement).value).toBe('both')
+    expect((screen.getByLabelText('Show all 88 keys') as HTMLInputElement).checked).toBe(false)
+    invalid.unmount()
+
+    // Storage that throws gives the defaults, without an error.
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    render(<Orpheus />)
+    expect((screen.getByLabelText('View') as HTMLSelectElement).value).toBe('both')
+  })
+
+  it('separates practice from imports', () => {
+    const { container } = render(<Orpheus />)
+    const library = elementOf(container, 'details.library')
+    // Imports are in the Library; practice controls and the song menu are not.
+    expect(library.querySelector('input[type="file"]')).toBeTruthy()
+    expect(library.querySelector('input[type="url"]')).toBeTruthy()
+    expect(library.contains(screen.getByLabelText(/Song/i))).toBe(false)
+    expect(library.contains(screen.getByRole('button', { name: 'Play' }))).toBe(false)
+    // With no saved songs, the Library starts open.
+    expect((library as HTMLDetailsElement).open).toBe(true)
+    // Import progress sits outside the Library, so it still shows when it is closed.
+    expect(library.contains(elementOf(container, '.notices .busy'))).toBe(false)
+  })
+
+  it('keeps iPad accessibility rules', () => {
+    const orpheus = readFileSync(resolve('src/ui/Orpheus.css'), 'utf8')
+    const global = readFileSync(resolve('src/index.css'), 'utf8')
+
+    expect(ruleOf(orpheus, '.btn')).toContain('min-height: 44px')
+    expect(ruleOf(orpheus, '.btn')).toContain('min-width: 44px')
+    expect(ruleOf(orpheus, 'select')).toContain('min-height: 44px')
+    expect(ruleOf(orpheus, 'select')).toContain('font-size: 16px')
+    expect(ruleOf(orpheus, "input[type='url']")).toContain('font-size: 16px')
+    expect(ruleOf(orpheus, "input[type='url']")).toContain('min-height: 44px')
+    expect(ruleOf(orpheus, "input[type='range']")).toContain('height: 44px')
+    expect(ruleOf(orpheus, "input[type='file']")).toContain('min-height: 44px')
+    expect(ruleOf(orpheus, '.details > summary')).toContain('min-height: 44px')
+    expect(ruleOf(orpheus, '.library > summary')).toContain('min-height: 44px')
+    expect(ruleOf(orpheus, '.check')).toContain('min-height: 44px')
+
+    expect(orpheus).toContain('env(safe-area-inset-left')
+    expect(orpheus).toContain('env(safe-area-inset-right')
+    expect(orpheus).toContain('@media (max-height: 560px) and (orientation: landscape)')
+    expect(orpheus).toContain('--keyboard-h: 112px')
+    expect(global).toContain('@media (prefers-reduced-motion: reduce)')
+    expect(global).toContain(':focus-visible')
+  })
+})

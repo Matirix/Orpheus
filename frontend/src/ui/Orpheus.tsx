@@ -14,6 +14,7 @@ import type { Mode } from '../game/modes'
 import { practiceOptions, type OtherNotes } from '../game/practice'
 import { MIN_FALLING_HEIGHT } from '../render/layout'
 import { ScoreView } from '../render/score-view'
+import { ScreenWakeLock, type WakeLockState } from './wake-lock/wake-lock'
 import { ResultsPanel } from './panels/ResultsPanel'
 import { MicSetupPanel } from './panels/MicSetupPanel'
 import { RhythmPanel } from './panels/RhythmPanel'
@@ -41,6 +42,7 @@ function createEnginePair(): {
 } {
   const clock = new ToneAudioClock()
   const engine = new GameEngine({ clock })
+  engine.setFullKeyboard(readFullKeyboard())
   const title = Object.keys(BUILTIN_SONGS)[0]
   const song = title === undefined ? undefined : BUILTIN_SONGS[title]
   if (!title || !song) return { clock, engine, initial: null }
@@ -111,6 +113,45 @@ function saveZoom(zoom: number): void {
     window.localStorage.setItem(ZOOM_KEY, String(zoom))
   } catch {
     // The zoom still applies for this visit.
+  }
+}
+
+/** Which of the two instrument views is shown. The keyboard is always shown. */
+type ViewChoice = 'both' | 'score' | 'falling'
+const VIEW_KEY = 'orpheus.view.v1'
+const FULL_KEYBOARD_KEY = 'orpheus.fullKeyboard.v1'
+const VIEWS: readonly ViewChoice[] = ['both', 'score', 'falling']
+
+function readView(): ViewChoice {
+  try {
+    const value = window.localStorage.getItem(VIEW_KEY)
+    return VIEWS.find((v) => v === value) ?? 'both'
+  } catch {
+    return 'both'
+  }
+}
+
+function saveView(view: ViewChoice): void {
+  try {
+    window.localStorage.setItem(VIEW_KEY, view)
+  } catch {
+    // The view still changes for this visit.
+  }
+}
+
+function readFullKeyboard(): boolean {
+  try {
+    return window.localStorage.getItem(FULL_KEYBOARD_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function saveFullKeyboard(on: boolean): void {
+  try {
+    window.localStorage.setItem(FULL_KEYBOARD_KEY, String(on))
+  } catch {
+    // The choice still applies for this visit.
   }
 }
 
@@ -191,6 +232,12 @@ export function Orpheus() {
   const [scorePhase, setScorePhase] = useState<'loading' | 'notation' | 'simple'>('simple')
   const [scoreFailed, setScoreFailed] = useState(false)
   const [zoom, setZoom] = useState(readZoom)
+  const [view, setViewState] = useState<ViewChoice>(readView)
+  const [fullKeyboard, setFullKeyboardState] = useState(readFullKeyboard)
+  // null means "follow the default": open while no saved songs exist. Once the user opens or closes it, that choice holds.
+  const [libraryOpen, setLibraryOpen] = useState<boolean | null>(null)
+  // Whether the screen should stay awake; only Play asks for it.
+  const [wakeState, setWakeState] = useState<WakeLockState>('off')
   // A Play request that is still starting. Pressing Stop then cancels it.
   const playPendingRef = useRef(false)
   // Bumped on every selection. A load or import that finishes after a newer selection is ignored.
@@ -220,6 +267,9 @@ export function Orpheus() {
   const scoreAreaRef = useRef<HTMLDivElement | null>(null)
   const scoreHostRef = useRef<HTMLDivElement | null>(null)
   const scoreViewRef = useRef<ScoreView | null>(null)
+  const libraryRef = useRef<HTMLDetailsElement | null>(null)
+  // One lock for the page. It is created in state so StrictMode's second render does not start a second one.
+  const [wakeLock] = useState(() => new ScreenWakeLock(undefined, undefined, setWakeState))
 
   const heading = entries.find((e) => e.id === selectedId)?.name ?? ''
   const practiceOpts = useMemo(() => (loaded ? practiceOptions(loaded.song) : []), [loaded])
@@ -268,7 +318,9 @@ export function Orpheus() {
     detectorRef.current?.then((d) => d.stop(), noop)
     engine.setInputActive(false)
     engine.setDetected(new Set())
-  }, [engine])
+    // Play is the only thing that keeps the screen awake, so every end of it releases the lock.
+    void wakeLock.disable()
+  }, [engine, wakeLock])
 
   // Any run that ends, by finishing or by Stop, releases the microphone.
   useEffect(() => engine.onRunEnd(() => releaseMic()), [engine, releaseMic])
@@ -477,6 +529,15 @@ export function Orpheus() {
     }
   }, [engine, getDetector, releaseMic, dropDetector])
 
+  useEffect(() => () => wakeLock.dispose(), [wakeLock])
+
+  // The library closes while a run or Listen is going, unless the user is working in it.
+  useEffect(() => {
+    if (!(status.playRunning || status.demoPlaying)) return
+    if (libraryRef.current?.contains(document.activeElement)) return
+    setLibraryOpen(false)
+  }, [status.playRunning, status.demoPlaying])
+
   // A hidden page cannot keep the microphone open.
   useEffect(() => {
     const onVisibility = () => {
@@ -490,6 +551,21 @@ export function Orpheus() {
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [engine, releaseMic])
 
+
+  /** Shows the score, the falling notes, or both. The areas are hidden, not unmounted, so nothing is lost. */
+  const changeView = useCallback((next: ViewChoice) => {
+    setViewState(next)
+    saveView(next)
+  }, [])
+
+  const changeFullKeyboard = useCallback(
+    (on: boolean) => {
+      setFullKeyboardState(on)
+      saveFullKeyboard(on)
+      engine.setFullKeyboard(on)
+    },
+    [engine]
+  )
 
   // One score view for as long as the page is shown. Unmounting detaches it from the engine first.
   useEffect(() => {
@@ -571,6 +647,7 @@ export function Orpheus() {
     const controls = controlsRef.current
     const notices = noticesRef.current
     const scoreArea = scoreAreaRef.current
+    const library = libraryRef.current
     if (
       !keyboardEl ||
       !falling ||
@@ -579,11 +656,12 @@ export function Orpheus() {
       !masthead ||
       !controls ||
       !notices ||
-      !scoreArea
+      !scoreArea ||
+      !library
     )
       return
 
-    let last = { width: 0, height: 0 }
+    let last = { width: 0, height: 0, ratio: 0 }
 
     const relayout = () => {
       const width = Math.round(document.documentElement.clientWidth) || window.innerWidth
@@ -594,8 +672,10 @@ export function Orpheus() {
         MIN_FALLING_HEIGHT,
         Math.round(window.innerHeight - top - keyboardHeight())
       )
-      if (width === last.width && height === last.height) return
-      last = { width, height }
+      // Zooming the browser or moving to another screen changes the pixel ratio, which the canvases use.
+      const ratio = window.devicePixelRatio
+      if (width === last.width && height === last.height && ratio === last.ratio) return
+      last = { width, height, ratio }
       engine.mount(keyboardEl, falling, staff, width, height)
     }
 
@@ -606,7 +686,9 @@ export function Orpheus() {
     // opening, the staff's first draw) is watched too, or the keyboard would
     // drift below the fold unnoticed.
     const observer = new ResizeObserver(relayout)
-    for (const el of [stage, staff, masthead, controls, notices, scoreArea]) observer.observe(el)
+    for (const el of [stage, staff, masthead, controls, notices, scoreArea, library]) {
+      observer.observe(el)
+    }
     window.addEventListener('resize', relayout)
     return () => {
       observer.disconnect()
@@ -734,6 +816,8 @@ export function Orpheus() {
       // Other notes sound only in Timed mode, and only when they were chosen.
       const accompany = otherNotes === 'play' && timed
       setPlayNotice('')
+      // Asked for at once, without waiting: a lock that fails only gives a notice.
+      void wakeLock.enable()
       // Starting Play also cancels any Listen that is still loading.
       const run = ++micRunRef.current
       playPendingRef.current = true
@@ -789,7 +873,7 @@ export function Orpheus() {
         }
       }
     },
-    [clock, engine, getDetector, loadSound, otherNotes, releaseMic]
+    [clock, engine, getDetector, loadSound, otherNotes, releaseMic, wakeLock]
   )
 
   const handlePlay = useCallback(async () => {
@@ -978,6 +1062,10 @@ export function Orpheus() {
   const levelPct = Math.min(100, Math.round(diag.inputLevel * 100))
   const latency = (ms: number | null) => (ms === null ? 'unknown' : `${ms.toFixed(1)} ms`)
 
+  const libraryIsOpen = libraryOpen ?? !entries.some((e) => e.kind !== 'builtin')
+  const wakeNotice =
+    status.playRunning && (wakeState === 'unsupported' || wakeState === 'failed')
+
   return (
     <div className="orpheus">
       <header className="masthead" ref={mastheadRef}>
@@ -987,6 +1075,7 @@ export function Orpheus() {
         </p>
       </header>
 
+      {/* The practice bar stays at the top while the page scrolls. */}
       <div className="controls" ref={controlsRef}>
         <label className="field">
           Song
@@ -998,57 +1087,6 @@ export function Orpheus() {
             ))}
           </select>
         </label>
-        <TempoControls
-          speed={status.speed}
-          bpm={loaded?.song.bpm ?? 0}
-          bpmTrusted={loaded?.song.bpmTrusted ?? false}
-          metronome={metronome}
-          mode={mode}
-          disabled={loaded === null}
-          lampRef={lampRef}
-          onSpeed={(percent) => engine.setSpeed(percent)}
-          onMetronome={changeMetronome}
-        />
-        <label className="field">
-          Mode
-          <select value={mode} onChange={(e) => changeMode(e.target.value as Mode)}>
-            <option value="timed">Timed</option>
-            <option value="wait">Wait for you</option>
-          </select>
-        </label>
-        <label className="field">
-          Load file
-          <input
-            type="file"
-            accept=".mid,.midi,.xml,.musicxml,.wav,.mp3"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) void handleFile(file)
-              e.target.value = ''
-            }}
-          />
-        </label>
-        <label className="field">
-          YouTube
-          <input
-            type="url"
-            value={ytUrl}
-            placeholder="https://youtube.com/watch?v="
-            onChange={(e) => setYtUrl(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleConvert()
-            }}
-            disabled={converting !== ''}
-          />
-        </label>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => void handleConvert()}
-          disabled={converting !== '' || ytUrl.trim() === ''}
-        >
-          {converting ? 'Converting...' : 'Convert'}
-        </button>
         <div className="actions">
           <button
             type="button"
@@ -1067,6 +1105,22 @@ export function Orpheus() {
             {status.demoPlaying ? 'Stop' : 'Listen'}
           </button>
         </div>
+        <label className="field">
+          Mode
+          <select value={mode} onChange={(e) => changeMode(e.target.value as Mode)}>
+            <option value="timed">Timed</option>
+            <option value="wait">Wait for you</option>
+          </select>
+        </label>
+        <PracticeControls
+          options={practiceOpts}
+          selectedKey={practiceKey}
+          otherNotes={otherNotes}
+          mode={mode}
+          disabled={status.playRunning || status.demoPlaying}
+          onSelect={selectPractice}
+          onOtherNotes={changeOtherNotes}
+        />
         <LoopControls
           measures={loaded?.song.measures ?? []}
           first={loopFirst}
@@ -1089,33 +1143,73 @@ export function Orpheus() {
             applyLoop(loopFirst, loopLast, loopOn, ramp)
           }}
         />
-        <PracticeControls
-          options={practiceOpts}
-          selectedKey={practiceKey}
-          otherNotes={otherNotes}
+        <TempoControls
+          speed={status.speed}
+          bpm={loaded?.song.bpm ?? 0}
+          bpmTrusted={loaded?.song.bpmTrusted ?? false}
+          metronome={metronome}
           mode={mode}
-          disabled={status.playRunning || status.demoPlaying}
-          onSelect={selectPractice}
-          onOtherNotes={changeOtherNotes}
+          disabled={loaded === null}
+          lampRef={lampRef}
+          onSpeed={(percent) => engine.setSpeed(percent)}
+          onMetronome={changeMetronome}
         />
-        <div className="sound">
-          {voiceKind === 'piano' && <span>Piano sound</span>}
-          {voiceKind === 'synth' && (
-            <>
-              <span>Simple sound. The piano sounds could not be loaded.</span>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void retrySound()}
-                disabled={soundLoading || status.demoPlaying || status.playRunning}
-              >
-                Retry piano sounds
-              </button>
-            </>
-          )}
-        </div>
+        <label className="field">
+          View
+          <select value={view} onChange={(e) => changeView(e.target.value as ViewChoice)}>
+            <option value="both">Score and falling notes</option>
+            <option value="score">Score</option>
+            <option value="falling">Falling notes</option>
+          </select>
+        </label>
       </div>
 
+      {/* Imports only. Closed by default once the library has saved songs, and closed by a run. */}
+      <details
+        className="library"
+        ref={libraryRef}
+        open={libraryIsOpen}
+        onToggle={(e) => setLibraryOpen(e.currentTarget.open)}
+      >
+        <summary>Library</summary>
+        <div className="library-body">
+          <label className="field">
+            Load file
+            <input
+              type="file"
+              accept=".mid,.midi,.xml,.musicxml,.wav,.mp3"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) void handleFile(file)
+                e.target.value = ''
+              }}
+            />
+          </label>
+          <label className="field">
+            YouTube
+            <input
+              type="url"
+              value={ytUrl}
+              placeholder="https://youtube.com/watch?v="
+              onChange={(e) => setYtUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleConvert()
+              }}
+              disabled={converting !== ''}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void handleConvert()}
+            disabled={converting !== '' || ytUrl.trim() === ''}
+          >
+            {converting ? 'Converting...' : 'Convert'}
+          </button>
+        </div>
+      </details>
+
+      {/* Progress and problems stay visible here, even when the Library is closed. */}
       <div className="notices" ref={noticesRef}>
         {listError && (
           <p className="score score--alert">
@@ -1146,71 +1240,23 @@ export function Orpheus() {
           </p>
         )}
         {playNotice && <p className="score">{playNotice}</p>}
-        <div className="busy">{busy || converting || (songLoading ? 'Loading song...' : '') || ' '}</div>
-        <div className="telemetry">
-          {micLive && (
-            <div className="meter" aria-hidden="true">
-              <div className="meter-fill" style={{ width: `${levelPct}%` }} />
-            </div>
-          )}
-          <details className="details">
-            <summary>Input detail</summary>
-            <div className="status">
-              <div>
-                ctx: {diag.ctxState} @ {diag.ctxSampleRate}
-              </div>
-              <div>
-                chunks: {diag.chunkCount} level: {diag.inputLevel.toFixed(3)} peak:{' '}
-                {diag.peakProb.toFixed(2)} infer: {diag.inferenceMs.toFixed(0)}ms
-              </div>
-              <div>
-                tensors: {diag.tensorCount} snapshot age: {diag.snapshotAgeMs.toFixed(0)} ms
-                skipped: {diag.skippedSeconds.toFixed(2)} s
-              </div>
-              <div>
-                Audio system latency: base {latency(diag.baseLatencyMs)}, output{' '}
-                {latency(diag.outputLatencyMs)}
-              </div>
-              <div>input: {diag.inputLabel || 'none'}</div>
-              <div>capture settings: {diag.inputSettings || 'none'}</div>
-            </div>
-          </details>
+        {wakeNotice && (
+          <p className="score">
+            The screen may turn off while you play. You can change Auto-Lock in iPad Settings.
+          </p>
+        )}
+        <div className="busy">
+          {busy || converting || (songLoading ? 'Loading song...' : '') || ' '}
         </div>
+        {micLive && (
+          <div className="meter" aria-hidden="true">
+            <div className="meter-fill" style={{ width: `${levelPct}%` }} />
+          </div>
+        )}
       </div>
 
-      <ResultsPanel
-        engine={engine}
-        clock={clock}
-        getDetector={getDetector}
-        song={loaded?.song ?? null}
-        songId={songId}
-        running={status.playRunning}
-        reloadSong={reloadSong}
-        practiseRange={practiseRange}
-      />
-      <MicSetupPanel
-        engine={engine}
-        clock={clock}
-        getDetector={getDetector}
-        song={loaded?.song ?? null}
-        songId={songId}
-        running={status.playRunning}
-        reloadSong={reloadSong}
-        practiseRange={practiseRange}
-      />
-      <RhythmPanel
-        engine={engine}
-        clock={clock}
-        getDetector={getDetector}
-        song={loaded?.song ?? null}
-        songId={songId}
-        running={status.playRunning}
-        reloadSong={reloadSong}
-        practiseRange={practiseRange}
-      />
-
       <div className="instrument">
-        <div className="score-area" ref={scoreAreaRef}>
+        <div className="score-area" ref={scoreAreaRef} hidden={view === 'falling'}>
           {scorePhase !== 'simple' && (
             <div className="score-tools">
               <button
@@ -1246,14 +1292,95 @@ export function Orpheus() {
             </div>
           )}
           <div className="score-host" ref={scoreHostRef} hidden={scorePhase !== 'notation'} />
+          <canvas ref={staffRef} className="staff-canvas" hidden={scorePhase !== 'simple'} />
         </div>
-        <canvas ref={staffRef} className="staff-canvas" hidden={scorePhase !== 'simple'} />
         <div className="felt" />
         <div className="stage" ref={stageRef}>
-          <canvas ref={fallingRef} className="falling-canvas" />
+          <canvas ref={fallingRef} className="falling-canvas" hidden={view === 'score'} />
           <div ref={keyboardElRef} className="keyboard" />
         </div>
       </div>
+
+      <section className="tools" aria-label="Tools">
+        <ResultsPanel
+          engine={engine}
+          clock={clock}
+          getDetector={getDetector}
+          song={loaded?.song ?? null}
+          songId={songId}
+          running={status.playRunning}
+          reloadSong={reloadSong}
+          practiseRange={practiseRange}
+        />
+        <MicSetupPanel
+          engine={engine}
+          clock={clock}
+          getDetector={getDetector}
+          song={loaded?.song ?? null}
+          songId={songId}
+          running={status.playRunning}
+          reloadSong={reloadSong}
+          practiseRange={practiseRange}
+        />
+        <RhythmPanel
+          engine={engine}
+          clock={clock}
+          getDetector={getDetector}
+          song={loaded?.song ?? null}
+          songId={songId}
+          running={status.playRunning}
+          reloadSong={reloadSong}
+          practiseRange={practiseRange}
+        />
+        <div className="sound">
+          {voiceKind === 'piano' && <span>Piano sound</span>}
+          {voiceKind === 'synth' && (
+            <>
+              <span>Simple sound. The piano sounds could not be loaded.</span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void retrySound()}
+                disabled={soundLoading || status.demoPlaying || status.playRunning}
+              >
+                Retry piano sounds
+              </button>
+            </>
+          )}
+        </div>
+        <div className="display">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={fullKeyboard}
+              onChange={(e) => changeFullKeyboard(e.target.checked)}
+            />
+            Show all 88 keys
+          </label>
+        </div>
+        <details className="details">
+          <summary>Input detail</summary>
+          <div className="status">
+            <div>
+              ctx: {diag.ctxState} @ {diag.ctxSampleRate}
+            </div>
+            <div>
+              chunks: {diag.chunkCount} level: {diag.inputLevel.toFixed(3)} peak:{' '}
+              {diag.peakProb.toFixed(2)} infer: {diag.inferenceMs.toFixed(0)}ms
+            </div>
+            <div>
+              tensors: {diag.tensorCount} snapshot age: {diag.snapshotAgeMs.toFixed(0)} ms skipped:{' '}
+              {diag.skippedSeconds.toFixed(2)} s
+            </div>
+            <div>
+              Audio system latency: base {latency(diag.baseLatencyMs)}, output{' '}
+              {latency(diag.outputLatencyMs)}
+            </div>
+            <div>input: {diag.inputLabel || 'none'}</div>
+            <div>capture settings: {diag.inputSettings || 'none'}</div>
+          </div>
+        </details>
+      </section>
     </div>
   )
 }
