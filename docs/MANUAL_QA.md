@@ -416,6 +416,7 @@ Result:
 ```
 
 - [ ] Try a one-bar loop, a pickup bar and Wait mode.
+- [ ] Set a loop and press Listen. It should start at the loop's start, not at the beginning of the song. Check what happens at the loop's end.
 
 ### Practice tempo, metronome and count-in (item 09)
 
@@ -686,7 +687,7 @@ Result:
 Recordings made:
 ```
 
-- [ ] Export each recording as a supported WAV file and label its note starts. Put the WAV files in `frontend/replay/recordings/` in the checkout where you run the test, then run `npm run test:replay` in `frontend`. Recordings are private and are not committed.
+- [ ] Export each recording as a supported WAV file and label its note starts. Put **both** files (`name.wav` and `name.json`) in `frontend/replay/recordings/` in the checkout where you run the test, then run `npm run test:replay` in `frontend`. Recordings are private and are not committed.
 - [ ] Agree with Opus on recall and false-note limits for single notes, repeated notes, chords and bass. Later, this can become a local check.
 
 ```text
@@ -785,7 +786,7 @@ This section compares the current app with `legacy/README.md` and `legacy/piano-
 - [ ] **P16 Tempo control** - changed on purpose
   - Legacy: `legacy/piano-learn.html` lines 43 and 110 (BPM slider from 40 to 200, default 70).
   - Current: `frontend/src/ui/controls/TempoControls.tsx`, **Speed** slider from 25% to 100% in steps of 5, with 50%, 75% and 100% buttons. The BPM is shown when the song's tempo is known.
-  - Change: speed is a percentage of the song's own tempo, 25% to 100%, replacing the legacy 40-200 BPM. 100% is the song's tempo.
+  - Change: speed is a percentage of the song's own tempo, 25% to 100%, replacing the legacy 40-200 BPM. 100% is the song's tempo. Choosing a song sets the speed back to 100% (`frontend/src/game/engine.ts`, `setSong`, `this.percent = 100`). The legacy song selector changed the BPM when a song was chosen (`legacy/piano-learn.html` line 108, `$("song").onchange`).
 - [ ] **P17 Running score ("Hit x / y" and "Done!")** - changed
   - Legacy: `legacy/piano-learn.html` lines 532-537; `legacy/README.md` Features > Practice, fifth bullet.
   - Current: score line from `frontend/src/game/engine.ts` (`Hit ${hits} / ...` around line 906 and `Done! ...` around line 912); results in `frontend/src/ui/panels/ResultsPanel.tsx` (Correct, Early, Late, Missed, Extra, and weak bars).
@@ -819,7 +820,7 @@ This section compares the current app with `legacy/README.md` and `legacy/piano-
 - [ ] **P23 Upload a MIDI file (.mid, .midi) or an uncompressed MusicXML file (.musicxml, .xml)** - changed location
   - Legacy: `legacy/README.md` Features > Songs, first bullet; `legacy/piano-learn.html` lines 35-36 (`Upload song`), 215-223.
   - Current: **Load file** in the Library panel (`frontend/src/ui/Orpheus.tsx`, around lines 1192-1202, accepts `.mid, .midi, .xml, .musicxml, .wav, .mp3`); `handleFile` in `Orpheus.tsx` (around line 998); MIDI parsing `frontend/src/songs/midi.ts` (`parseMidi`); MusicXML parsing `frontend/src/songs/musicxml.ts` (`parseMusicXML`, `decodeMusicXML`).
-  - Change: the file is saved to the server library, not to the browser (see P25). Upload is in the Library panel.
+  - Change: the file is saved to the server library, not to the browser (see P24). Upload is in the Library panel.
 - [ ] **P24 Uploaded songs saved in the browser's local storage** - changed
   - Legacy: `legacy/README.md` Features > Songs, third bullet; `legacy/piano-learn.html` lines 115-124 (`pl_songs`).
   - Current: `frontend/src/songs/library.ts` saves songs under `work/` on the server (comment at line 5); songs saved in local storage by the old app are moved once (lines 177-207).
@@ -892,5 +893,30 @@ This section compares the current app with `legacy/README.md` and `legacy/piano-
 - [ ] **P44 Update yt-dlp with one command** - **Missing**
   - Legacy: `legacy/README.md` Run it, Optional commands (`uv run --upgrade-package yt-dlp server.py`).
   - Current: no documented update command in `README.md` or `NOTES.md`.
+
+- [ ] **P45 Detected and clicked keys light up** - changed
+  - Legacy: `legacy/README.md` Features > Listening, first feature (detected notes light up); `legacy/piano-learn.html` lines 24-25 (`.white.on` and `.black.on` key colours) and line 341 (`manual`, clicked keys for testing without a mic).
+  - Current: lit keys are the `on` class in `frontend/src/render/keyboard.ts` (lines 134-140). A click sends the key to the engine as a note from source `keyboard` (`keyboard.ts` lines 107-121; `frontend/src/game/engine.ts` lines 291-298), so a clicked key is scored as played.
+  - Change: clicked keys are scored, not only lit. A click is judged as an `extra` or matched note, as any played note is.
+- [ ] **P46 Falling and staff note colours: blue pending, green when hit, red when missed** - changed
+  - Legacy: `legacy/piano-learn.html` line 512 (`COLORS` = blue, green and red), line 307 (staff) and line 553 (falling view).
+  - Current: falling notes use `FALLING_NOTE_COLORS` in `frontend/src/render/layout.ts` (line 20: gold for pending, cream for hit, grey for missed). The staff uses `NOTE_COLORS` in the same file (line 19: dark, red and grey).
+  - Change: the palette is the app's own. The states are the same; the colours are not blue, green and red.
+- [ ] **P47 Listen: keys light while each note sounds, and each note changes state once it starts** - changed
+  - Legacy: `legacy/piano-learn.html` lines 475 and 504 (`demoTick`: a note turns green once it has sounded).
+  - Current: Listen's sounding notes are added to the lit keys in `frontend/src/game/engine.ts` (the demo block, around lines 805-837), and a note's state is set to hit when it starts (around line 825). The hit colour is cream (see P46).
+  - Change: the note changes to the hit colour (cream), not green.
+- [ ] **P48 Each key's name shown as a tooltip** - kept
+  - Legacy: `legacy/piano-learn.html` line 250 (`el.title = noteName(m)`).
+  - Current: `frontend/src/render/keyboard.ts` line 64 (`el.title = noteName(m)`).
+  - Change: none.
+- [ ] **P49 Bar lines on the scrolling staff follow the song's meter** - kept
+  - Legacy: `legacy/piano-learn.html` lines 90 (`barBeats`), 273 (`drawStaff`) and 291 (barline at the end of each bar).
+  - Current: bar lines come from the song's measures in `frontend/src/render/staff.ts` (line 79, `this.bars = measures.map(...)`). The measures follow the song's meter (`buildMeasures` in `frontend/src/songs/model.ts`).
+  - Change: none. The current app uses the song's meter, not a fixed four beats.
+- [ ] **P50 Choosing a song sets its tempo** - changed; explained in P16
+  - Legacy: `legacy/piano-learn.html` line 108 (`$("song").onchange`), which sets the BPM.
+  - Current: `frontend/src/game/engine.ts` `setSong` sets the speed to 100% (see P16). There is no BPM to set.
+  - Change: the speed is a percentage, reset to 100% for each song (see P16).
 
 Keep legacy/ until every parity item is checked or the user accepts the difference.
