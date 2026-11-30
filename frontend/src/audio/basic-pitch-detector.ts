@@ -44,6 +44,8 @@ const CONFIRM_WINDOW_S = 0.15
 const ONSET_MEMORY_S = 1
 /** Provisional feedback is unreliable above this sample rate, so only Basic Pitch runs there. */
 const EXPECTED_MAX_RATE = 48000
+/** The peak probability covers this much audio, and falls to zero over it. */
+const PEAK_WINDOW_S = 2
 
 /** One microphone run. Only the current run (matching runId) may do anything. */
 interface Capture {
@@ -137,6 +139,9 @@ export class BasicPitchDetector implements NoteDetector {
   private failedPasses = 0
   private chunkCount = 0
   private peakProb = 0
+  /** Highest onset of the last pass that found one, and the audio time that pass ended. */
+  private peakValue = 0
+  private peakTime = -Infinity
   private inferMs = 0
   private snapshotAgeMs = 0
   private skippedSeconds = 0
@@ -184,6 +189,9 @@ export class BasicPitchDetector implements NoteDetector {
     this.capture = capture
     this.failedPasses = 0
     this.skippedSeconds = 0
+    this.peakValue = 0
+    this.peakTime = -Infinity
+    this.peakProb = 0
     try {
       const buffer = new CaptureBuffer(audio.sampleRate)
       capture.buffer = buffer
@@ -419,6 +427,7 @@ export class BasicPitchDetector implements NoteDetector {
         capture,
         capture.tracker.advanceSilence(snap.endTime - OVERLAP_S)
       )
+      this.peakProb = this.peakAt(snap.endTime)
       this.schedule(capture, IDLE_MS)
       return
     }
@@ -482,10 +491,21 @@ export class BasicPitchDetector implements NoteDetector {
 
     let peak = 0
     for (const v of output.onsets) peak = Math.max(peak, v)
-    this.peakProb = peak
+    // A pass with no onset above zero leaves the last peak to decay, rather than clearing it.
+    if (peak > 0) {
+      this.peakValue = peak
+      this.peakTime = snap.endTime
+    }
+    this.peakProb = this.peakAt(snap.endTime)
     if (this.runId !== id) return
     this.lightKeys(output.frames)
     this.schedule(capture, 0)
+  }
+
+  /** The peak as of audio time `now`: it falls in a straight line to zero over PEAK_WINDOW_S. */
+  private peakAt(now: number): number {
+    const fraction = 1 - (now - this.peakTime) / PEAK_WINDOW_S
+    return this.peakValue * Math.min(1, Math.max(0, fraction))
   }
 
   private lightKeys(frames: Float32Array): void {

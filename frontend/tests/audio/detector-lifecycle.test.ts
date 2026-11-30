@@ -101,6 +101,8 @@ interface FakeStream {
 }
 
 const FRAME_COUNT = MODEL_FRAMES * MODEL_PITCHES
+/** The capture rate the fake context reports. */
+const FEED_RATE = 22050
 
 function silentOutput(): ModelOutput {
   return {
@@ -498,7 +500,35 @@ describe('detector lifecycle', () => {
 
     expect(seen[0]).toEqual({ lit: new Set([60]), peak: 0.75 })
 
+    // Silence does not drop the peak at once: it covers the last two seconds of audio.
     await vi.advanceTimersByTimeAsync(5)
+    expect(detector.getDiagnostics().peakProb).toBeGreaterThan(0.7)
+  })
+
+  it('decays the reported peak to zero over the last two seconds of audio', async () => {
+    const onsets = new Float32Array(FRAME_COUNT)
+    onsets[0] = 0.8
+    const model = fakeModel()
+    model.run.mockResolvedValueOnce({ frames: new Float32Array(FRAME_COUNT), onsets })
+    const detector = makeDetector(asModel(model))
+    await startDetector(detector, context)
+    await vi.advanceTimersByTimeAsync(0)
+    // A later pass with no onsets does not drop the peak: it only decays.
+    expect(detector.getDiagnostics().peakProb).toBeCloseTo(0.8, 1)
+
+    // Silent audio, measured in its own samples: about 23 ms per 512-sample batch.
+    const silence = async (seconds: number) => {
+      for (let i = 0; i < Math.round((seconds * FEED_RATE) / 512); i++) {
+        feedLoud(0, 1)
+        await vi.advanceTimersByTimeAsync(23)
+      }
+    }
+    await silence(1)
+    const halfway = detector.getDiagnostics().peakProb
+    expect(halfway).toBeGreaterThan(0.2)
+    expect(halfway).toBeLessThan(0.6)
+
+    await silence(1.5)
     expect(detector.getDiagnostics().peakProb).toBe(0)
   })
 
@@ -707,5 +737,54 @@ describe('detector lifecycle', () => {
 
     expect(track.stop).toHaveBeenCalledTimes(1)
     expect(getUserMedia).toHaveBeenCalledTimes(2)
+  })
+
+  it('announces the input before any event', async () => {
+    // A C4 onset in every pass, so every pass that finds audio sends a note.
+    const model = fakeModel()
+    model.run.mockImplementation(async (): Promise<ModelOutput> => {
+      const out = silentOutput()
+      out.onsets[100 * MODEL_PITCHES + (60 - 21)] = 0.9
+      return out
+    })
+    const detector = makeDetector(asModel(model))
+    const log: string[] = []
+    let resolved = false
+    detector.onStarted(() => log.push(resolved ? 'started late' : 'started'))
+    detector.onEvent((e) => log.push(`event ${e.midi}`))
+    // Feeds audio after the announcement, as the browser does.
+    const feed = detector.onStarted(() => {
+      feedLoud(0.5, 100)
+      feed()
+    })
+    await detector.start(context as unknown as AudioContext)
+    resolved = true
+    await vi.advanceTimersByTimeAsync(500)
+
+    // The input is announced once, before start() resolves and before any event.
+    expect(log[0]).toBe('started')
+    expect(log).not.toContain('started late')
+    expect(log).toContain('event 60')
+    expect(log.indexOf('event 60')).toBeGreaterThan(0)
+
+    // Stop inside the announcement cancels the start and sends nothing.
+    const cancelled = makeDetector(asModel(model))
+    const events = vi.fn()
+    cancelled.onEvent(events)
+    const stopNow = cancelled.onStarted(() => {
+      feedLoud(0.5, 100)
+      cancelled.stop()
+      stopNow()
+    })
+    const result = await cancelled
+      .start(context as unknown as AudioContext)
+      .then(
+        () => 'started',
+        (err: unknown) => err
+      )
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(result).toMatchObject({ name: 'AbortError' })
+    expect(events).not.toHaveBeenCalled()
   })
 })
