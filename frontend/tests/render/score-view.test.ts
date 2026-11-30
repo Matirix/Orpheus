@@ -544,4 +544,31 @@ describe('ScoreView', () => {
       expect(listener).toBe(added.find(([t]) => t === type)?.[1])
     }
   })
+
+  it('reads note positions again when a hidden score is shown', async () => {
+    let resize: () => void = () => {}
+    class FakeResizeObserver {
+      constructor(callback: () => void) {
+        resize = callback
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    // A hidden score has no width, and every position reads as 0.
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(0)
+    const view = new ScoreView(() => Promise.resolve(engraverFor()))
+    const host = mountView(view)
+    await view.load(songOf('a1,a2', [noteAt(0, ['a1']), noteAt(4, ['a2'])]))
+
+    layout({ a1: 10, a2: 500 })
+    width.mockReturnValue(200)
+    resize()
+    view.update(4)
+    expect(cursorOf(host).style.transform).toBe('translateX(505px)')
+    vi.unstubAllGlobals()
+    width.mockRestore()
+  })
+
 })
+

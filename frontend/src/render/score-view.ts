@@ -146,7 +146,10 @@ export class ScoreView {
     let observer: ResizeObserver | null = null
     if ('ResizeObserver' in globalThis) {
       observer = new ResizeObserver(() => {
+        const wasHidden = this.visibleWidth === 0
         this.visibleWidth = scroll.clientWidth
+        // Every position reads as 0 while the score is hidden, so they are read again when it is shown.
+        if (wasHidden && this.visibleWidth > 0) this.measure()
       })
       observer.observe(scroll)
     }
@@ -272,12 +275,30 @@ export class ScoreView {
       if (wanted.has(el.id)) elements.set(el.id, el)
     })
 
+    // As before: at least one note's first symbol must be on the page.
+    const matched = song.parts.some((part) =>
+      part.notes.some((n) => n.symbolIds[0] !== undefined && elements.has(n.symbolIds[0]))
+    )
+    if (noteCount > 0 && !matched) throw new Error(NOT_MATCHED)
+
+    this.elements = elements
+    this.song = song
+    this.visibleWidth = dom.scroll.clientWidth
+    for (const [id, state] of this.states) paint(elements.get(id), state)
+    this.measure()
+  }
+
+  /** Reads each note's position and places the cursor. Runs on load, on zoom and when the score is shown. */
+  private measure(): void {
+    const dom = this.dom
+    const song = this.song
+    if (!dom || !song) return
     const pageLeft = dom.page.getBoundingClientRect().left
     const anchors: ScoreAnchor[] = []
     for (const part of song.parts) {
       for (const note of part.notes) {
         const first = note.symbolIds[0]
-        const el = first === undefined ? undefined : elements.get(first)
+        const el = first === undefined ? undefined : this.elements.get(first)
         if (!el) continue
         const rect = el.getBoundingClientRect()
         anchors.push({
@@ -286,15 +307,9 @@ export class ScoreView {
         })
       }
     }
-    if (noteCount > 0 && anchors.length === 0) throw new Error(NOT_MATCHED)
-
-    this.elements = elements
-    this.song = song
     this.cursor = new ScoreCursor(anchors)
-    this.visibleWidth = dom.scroll.clientWidth
     this.lastX = Number.NaN
     this.lastScroll = Number.NaN
-    for (const [id, state] of this.states) paint(elements.get(id), state)
     this.update(this.lastBeat)
   }
 

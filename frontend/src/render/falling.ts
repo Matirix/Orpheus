@@ -7,6 +7,9 @@ import {
   FALLING_NOTE_COLORS,
   noteName,
 } from './layout'
+import { prepareCanvas } from './canvas'
+import { SoundingIndex } from './sounding'
+import type { CanvasSurface } from './canvas'
 import type { KeyGeom } from './keyboard'
 
 export interface FallingNote {
@@ -23,26 +26,32 @@ function colorFor(state: number): string {
 }
 
 export class FallingRenderer {
-  private canvas: HTMLCanvasElement | null = null
-  private ctx: CanvasRenderingContext2D | null = null
+  private surface: CanvasSurface | null = null
+  private notes: readonly FallingNote[] = []
+  private sounding = new SoundingIndex()
 
   mount(canvas: HTMLCanvasElement, width: number, height = FALLING_HEIGHT): void {
-    this.canvas = canvas
-    canvas.width = width
-    canvas.height = height
-    this.ctx = canvas.getContext('2d')
+    this.surface = prepareCanvas(canvas, width, height)
   }
 
   unmount(): void {
-    this.canvas = null
-    this.ctx = null
+    this.surface = null
+    this.notes = []
+    this.sounding.build([])
   }
 
-  draw(notes: FallingNote[], t: number, geom: Record<number, KeyGeom>, showCountdown: boolean): void {
-    const g = this.ctx
-    if (!g) return
-    const W = this.canvas?.width ?? 0
-    const H = this.canvas?.height ?? FALLING_HEIGHT
+  /** Notes sorted by start. Note states may change later without another call. */
+  setNotes(notes: readonly FallingNote[]): void {
+    this.notes = notes
+    this.sounding.build(notes)
+  }
+
+  draw(t: number, geom: Record<number, KeyGeom>, showCountdown: boolean): void {
+    const surface = this.surface
+    if (!surface) return
+    const g = surface.context
+    const W = surface.width
+    const H = surface.height
     g.clearRect(0, 0, W, H)
     g.strokeStyle = CANVAS.lane
     g.lineWidth = 1
@@ -55,7 +64,10 @@ export class FallingRenderer {
         g.stroke()
       }
     }
-    for (const n of notes) {
+    // A note past the bottom edge is culled below, so only starts up to that edge are searched.
+    for (const i of this.sounding.visible(t, t + H / PIXELS_PER_BEAT)) {
+      const n = this.notes[i]
+      if (!n) continue
       const k = geom[n.m]
       if (!k) continue
       const bottom = H - (n.s - t) * PIXELS_PER_BEAT

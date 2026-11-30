@@ -35,14 +35,90 @@ export const CANVAS = {
 
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 
+/** Inclusive MIDI range of the keys drawn on the keyboard. */
+export interface KeyRange {
+  readonly low: number
+  readonly high: number
+}
+
+export const FULL_RANGE: KeyRange = { low: LOW, high: HIGH }
+
+const SONG_MARGIN = 3 // semitones of room either side of the song
+const MIN_SONG_SPAN = 24 // semitones: two octaves
+
 export function noteName(midi: number): string {
   const name = NAMES[midi % 12]
   return (name ?? 'C') + (Math.floor(midi / 12) - 1)
 }
 
-/** Key width for a full-bleed keyboard: 52 whites across the whole viewport. */
-export function whiteKeyWidth(viewportWidth: number): number {
-  return Math.max(MIN_WHITE_KEY_WIDTH, viewportWidth / WHITE_KEY_COUNT)
+/**
+ * The keys a song needs. Every note counts, so the keyboard stays put when the
+ * hand selection changes. Both ends are white keys, so a black key at an end is
+ * moved outwards onto its white neighbour.
+ */
+export function songKeyRange(notes: readonly { m: number }[]): KeyRange {
+  if (notes.length === 0) return FULL_RANGE
+  let lowest = Infinity
+  let highest = -Infinity
+  for (const { m } of notes) {
+    if (m < lowest) lowest = m
+    if (m > highest) highest = m
+  }
+  let low = clampKey(lowest - SONG_MARGIN)
+  let high = clampKey(highest + SONG_MARGIN)
+  let growLow = true
+  while (high - low < MIN_SONG_SPAN && (low > LOW || high < HIGH)) {
+    if ((growLow && low > LOW) || high >= HIGH) low--
+    else high++
+    growLow = !growLow
+  }
+  if (isBlackKey(low)) low = Math.max(LOW, low - 1)
+  if (isBlackKey(high)) high = Math.min(HIGH, high + 1)
+  return { low, high }
+}
+
+function clampKey(midi: number): number {
+  return Math.min(HIGH, Math.max(LOW, midi))
+}
+
+export function countWhiteKeys(range: KeyRange): number {
+  let count = 0
+  for (let m = range.low; m <= range.high; m++) {
+    if (!isBlackKey(m)) count++
+  }
+  return count
+}
+
+/**
+ * Width of one white key so that `whiteCount` of them fill the viewport. The
+ * default count is the full 88-key keyboard, which has 52 white keys.
+ */
+export function whiteKeyWidth(
+  viewportWidth: number,
+  whiteCount = WHITE_KEY_COUNT
+): number {
+  return Math.max(MIN_WHITE_KEY_WIDTH, viewportWidth / whiteCount)
+}
+
+/**
+ * Index of the first value at or above `target` (strictly above it when
+ * `after` is set), in an array sorted ascending. Returns the length when no
+ * value qualifies.
+ */
+export function firstIndex(
+  sorted: readonly number[],
+  target: number,
+  after = false
+): number {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const value = sorted[mid] ?? Infinity
+    if (after ? value <= target : value < target) lo = mid + 1
+    else hi = mid
+  }
+  return lo
 }
 
 export function isBlackKey(midi: number): boolean {

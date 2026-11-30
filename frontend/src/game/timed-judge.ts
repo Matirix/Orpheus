@@ -30,6 +30,8 @@ export class TimedJudge implements Judge {
   /** Matched notes from the last second, for the harmonic check. */
   private recent: PlayedPitch[] = []
   private newest = -Infinity
+  /** Index in `notes` before which every note is settled. Notes are sorted by expected time. */
+  private cursor = 0
 
   constructor(notes: readonly JudgedNote[], lap: number) {
     this.lap = lap
@@ -51,6 +53,7 @@ export class TimedJudge implements Judge {
       if (n.state === 0) n.expectedTime = timeOf(n.startBeat)
     }
     this.sort()
+    this.cursor = 0
   }
 
   onEvent(event: NoteOnEvent, beat: number): VerdictEntry[] {
@@ -99,8 +102,11 @@ export class TimedJudge implements Judge {
 
   advance(finalizedUntil: number): VerdictEntry[] {
     const out: VerdictEntry[] = []
-    for (const n of this.notes) {
-      if (n.state !== 0 || finalizedUntil <= n.expectedTime + HIT_WINDOW_S) continue
+    // Sorted by expected time, so the scan stops at the first note whose window is still open.
+    for (let i = this.cursor; i < this.notes.length; i++) {
+      const n = this.notes[i]
+      if (!n || finalizedUntil <= n.expectedTime + HIT_WINDOW_S) break
+      if (n.state !== 0) continue
       const unknown = touchesGap(
         this.gaps,
         n.expectedTime - HIT_WINDOW_S,
@@ -116,6 +122,7 @@ export class TimedJudge implements Judge {
         lap: this.lap,
       })
     }
+    while (this.cursor < this.notes.length && this.notes[this.cursor]?.state !== 0) this.cursor++
     return out
   }
 
@@ -129,12 +136,25 @@ export class TimedJudge implements Judge {
 
   expectedMidis(now: number): number[] {
     const midis = new Set<number>()
-    for (const n of this.notes) {
-      if (n.state === 0 && n.expectedTime >= now - HIT_WINDOW_S && n.expectedTime <= now + 0.4) {
-        midis.add(n.midi)
-      }
+    // Binary search to the first note that can be in the window, then stop after the last one.
+    for (let i = this.firstExpectedFrom(now - HIT_WINDOW_S); i < this.notes.length; i++) {
+      const n = this.notes[i]
+      if (!n || n.expectedTime > now + 0.4) break
+      if (n.state === 0) midis.add(n.midi)
     }
     return [...midis].sort((a, b) => a - b)
+  }
+
+  /** The index of the first note whose expected time is at least `time`. */
+  private firstExpectedFrom(time: number): number {
+    let lo = 0
+    let hi = this.notes.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if ((this.notes[mid]?.expectedTime ?? Infinity) < time) lo = mid + 1
+      else hi = mid
+    }
+    return lo
   }
 
   get done(): boolean {

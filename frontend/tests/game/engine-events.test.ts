@@ -449,6 +449,8 @@ describe('uncertain and extra notes', () => {
 
   it('reports 1 correct and 87 extra when all 88 keys are pressed in a one-note song', () => {
     const { clock, engine, keyboard } = setup([{ midi: 60, startBeat: 0, beats: 1 }])
+    // Only the whole piano has 88 keys; by default the keys show the song's range.
+    engine.setFullKeyboard(true)
     engine.startPlay()
     clock.time = 1
     for (const key of Array.from(keyboard.querySelectorAll<HTMLElement>('.key'))) {

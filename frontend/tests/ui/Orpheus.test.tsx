@@ -30,6 +30,8 @@ describe('Orpheus view', () => {
   })
 
   it('builds all 88 keys with titles and geometry', () => {
+    // The whole piano is shown only when the option is on; the default is the song's range.
+    window.localStorage.setItem('orpheus.fullKeyboard.v1', 'true')
     const { container } = render(<Orpheus />)
     const keys = container.querySelectorAll('.keyboard .key')
     expect(keys.length).toBe(88)
