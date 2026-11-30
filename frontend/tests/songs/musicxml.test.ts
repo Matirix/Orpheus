@@ -120,18 +120,22 @@ describe('musicxml entity check', () => {
   it.each([
     ['an internal DTD subset', `<!DOCTYPE score-partwise [ ]>\n${BODY}`],
     ['an entity declared in the DTD subset', `<!DOCTYPE score-partwise [<!ENTITY a "b">]>\n${BODY}`],
-    ['an entity beside a comment', `<!-- <!ENTITY a "b"> -->\n${BODY}`],
-    ['an entity beside a processing instruction', `<?pi <!ENTITY a "b"> ?>\n${BODY}`],
-    ['an entity hidden after a CDATA section', `<![CDATA[ ]]><!ENTITY a "b">\n${BODY}`],
+    ['a subset hidden behind a CDATA-like literal', `<!DOCTYPE score-partwise SYSTEM "<![CDATA[" [<!ENTITY a "b">]>\n${BODY}`],
+    ['a subset after a quoted ">"', `<!DOCTYPE score-partwise SYSTEM ">" [ ]>\n${BODY}`],
+    ['a subset hidden behind a quoted comment start', `<!DOCTYPE score-partwise SYSTEM "<!--" [ <!----> ]>\n${BODY}`],
+    ['an entity after a processing instruction in the prolog', `<?pi ?><!DOCTYPE score-partwise [<!ENTITY a "b">]>\n${BODY}`],
   ])('rejects %s', (_, xml) => {
     expect(() => parseMusicXML(xml)).toThrow(INVALID)
   })
 
-  it('accepts entity text inside a CDATA section', () => {
-    parseChecked(BODY.replace('<part-name>Test</part-name>', '<part-name><![CDATA[<!ENTITY a "b">]]></part-name>'))
-  })
-
-  it('accepts an external DOCTYPE with no internal subset', () => {
-    parseChecked(`<!DOCTYPE score-partwise SYSTEM "http://www.musicxml.org/dtds/partwise.dtd">\n${BODY}`)
+  it.each([
+    ['a comment before the DOCTYPE that mentions an entity', `<!-- <!ENTITY a "b"> -->\n<!DOCTYPE score-partwise SYSTEM "x.dtd">\n${BODY}`],
+    ['a comment before the root that mentions an entity', `<!-- <!ENTITY a "b"> -->\n${BODY}`],
+    ['entity text inside a CDATA section', BODY.replace('<part-name>Test</part-name>', '<part-name><![CDATA[<!ENTITY a "b">]]></part-name>')],
+    ['a normal PUBLIC header', `<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n${BODY}`],
+    ['a SYSTEM literal containing ">" and "["', `<!DOCTYPE score-partwise SYSTEM "a>[b">\n${BODY}`],
+    ['a SYSTEM literal containing "<![CDATA["', `<!DOCTYPE score-partwise SYSTEM "<![CDATA[">\n${BODY}`],
+  ])('accepts %s', (_, xml) => {
+    parseChecked(xml)
   })
 })

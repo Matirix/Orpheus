@@ -541,7 +541,7 @@ describe('musicxml notation', () => {
     for (const [name, xml, message] of rejected) {
       expect(() => parseMusicXML(xml), name).toThrow(message)
     }
-    // An entity name that appears only in a comment is accepted.
+    // A comment before the root may mention an entity: it is only a comment (C-05b).
     const commented = score([
       measure('1', attributes({ divisions: 1, time: '4/4' }) + note('C4', 4)),
     ]).replace('<score-partwise', '<!-- <!ENTITY x "y"> -->\n<score-partwise')

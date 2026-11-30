@@ -3,9 +3,6 @@ import { performedOrder, type RepeatMark } from './repeats'
 import type { Hand, Measure, MeterChange, Note, Part, Song, TempoChange } from './types'
 
 const INVALID_FILE = "That doesn't look like valid MusicXML."
-// Comments, CDATA sections and processing instructions, in the order a reader meets them.
-// An unterminated one runs to the end. Mirrors backend/app/songs.py.
-const SPECIAL_MARKUP = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)/g
 const NOT_PARTWISE = 'Only score-partwise MusicXML is supported.'
 const NO_NOTES = 'No playable piano notes were found.'
 const UNREADABLE = 'That score could not be read as a song.'
@@ -641,14 +638,52 @@ function compareNotes(a: Note, b: Note): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
-/** Entity declarations outside CDATA, or a DTD with an internal subset. Comments do not exempt them. */
+/**
+ * Whether the prolog declares an internal DTD subset, which can declare entities. Follows the XML
+ * grammar: whitespace, processing instructions and comments are skipped, and a quoted literal in a
+ * DOCTYPE is opaque. The first other markup is the root element, and the scan stops there.
+ */
 function declaresEntities(source: string): boolean {
-  const outsideCdata = source.replace(SPECIAL_MARKUP, (m) => (m.startsWith('<![CDATA[') ? '' : m))
-  if (/<!ENTITY/i.test(outsideCdata)) return true
-  const prolog = source.replace(SPECIAL_MARKUP, (m) =>
-    m.startsWith('<!--') || m.startsWith('<![CDATA[') ? '' : m
-  )
-  return /<!DOCTYPE[^[<>]*\[/i.test(prolog)
+  let pos = 0
+  for (;;) {
+    while (pos < source.length && ' \t\r\n'.includes(source.charAt(pos))) pos++
+    if (source.startsWith('<?', pos)) {
+      const end = source.indexOf('?>', pos + 2)
+      if (end < 0) return false
+      pos = end + 2
+    } else if (source.startsWith('<!--', pos)) {
+      const end = source.indexOf('-->', pos + 4)
+      if (end < 0) return false
+      pos = end + 3
+    } else if (source.startsWith('<!DOCTYPE', pos)) {
+      const doctype = skipDoctype(source, pos + '<!DOCTYPE'.length)
+      if (doctype === null) return false
+      if (doctype.subset) return true
+      pos = doctype.end
+    } else {
+      return false
+    }
+  }
+}
+
+/** Reads a DOCTYPE to its `>`. `subset` is true at a `[` outside any quoted literal; null if unterminated. */
+function skipDoctype(source: string, start: number): { subset: boolean; end: number } | null {
+  let i = start
+  while (i < source.length) {
+    const c = source.charAt(i)
+    if (c === '"' || c === "'") {
+      const close = source.indexOf(c, i + 1)
+      if (close < 0) return null
+      i = close + 1
+    } else if (c === '[') {
+      return { subset: true, end: i }
+    } else if (c === '>') {
+      return { subset: false, end: i + 1 }
+    } else {
+      i++
+    }
+  }
+  return null
 }
 
 export function parseMusicXML(text: string): Song {
