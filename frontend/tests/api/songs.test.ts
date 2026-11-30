@@ -139,6 +139,36 @@ describe('song library', () => {
     expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(before)
     expect(await library.load(first!.id)).toEqual(SONG)
     expect(fetchMock.mock.calls.filter(isSongGet)).toHaveLength(before + 1)
+
+    // A cache hit makes a song the newest, so the one left out is the one untouched since.
+    const lru = new SongLibrary()
+    await lru.list()
+    for (const entry of saved.slice(0, 10)) await lru.load(entry.id)
+    await lru.load(first!.id)
+    await lru.load(saved[10]!.id)
+    const gets = () => fetchMock.mock.calls.filter(isSongGet).length
+    const settled = gets()
+    await lru.load(first!.id)
+    expect(gets()).toBe(settled)
+    await lru.load(second!.id)
+    expect(gets()).toBe(settled + 1)
+  })
+
+  it('keeps the cause of an unreadable song', async () => {
+    stubFetch(
+      (input) =>
+        String(input).replace(/^https?:\/\/[^/]+/, '') === '/api/songs'
+          ? json([{ id: 'oops', title: 'Oops', created: null, kind: 'song' }])
+          : null,
+      () => new Response('{oops')
+    )
+    const library = new SongLibrary()
+    await library.list()
+
+    const failure = await library.load('oops').catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('That song could not be opened.')
+    expect((failure as Error).cause).toBeInstanceOf(Error)
   })
 
   it('does not restore an invalidated song', async () => {
@@ -181,6 +211,20 @@ describe('song library', () => {
     // A failing listing keeps the index it had.
     await expect(library.list()).rejects.toThrow('disk is full')
     expect(await library.load('new1')).toEqual(SONG)
+
+    // A song saved while a listing is in flight stays when that listing ends without it.
+    let releaseLate: (res: Response) => void = () => {}
+    const late = new Promise<Response>((resolve) => {
+      releaseLate = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockReturnValueOnce(late).mockResolvedValueOnce(json({ id: 'saved2' }))
+    )
+    const inFlight = library.list()
+    expect((await library.saveSong('Saved', SONG)).id).toBe('saved2')
+    releaseLate(json([{ id: 'new1', title: 'New', created: null, kind: 'song' }]))
+    expect(served(await inFlight).map((entry) => entry.id)).toEqual(['new1', 'saved2'])
   })
 
   it('hands back a stored song exactly as it was saved', async () => {

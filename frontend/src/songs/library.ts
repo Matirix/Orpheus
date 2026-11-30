@@ -242,7 +242,14 @@ export class SongLibrary {
         throw new Error(UNOPENED, { cause: err })
       }
     }
-    const song = normalizeSong(await res.json().catch(() => null))
+    let raw: unknown
+    try {
+      raw = await res.json()
+    } catch (err) {
+      // The parse error is kept as the cause, so a bad file can be told apart from a missing one.
+      throw new Error(UNOPENED, { cause: err })
+    }
+    const song = normalizeSong(raw)
     if (!song) throw new Error(UNOPENED)
     return song
   }
