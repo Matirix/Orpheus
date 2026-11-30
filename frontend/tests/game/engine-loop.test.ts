@@ -453,3 +453,53 @@ describe('loops', () => {
     expect(shown[0]?.provisional).toBe(true)
   })
 })
+
+/** Four bars of 4/4, each with four notes on beats 0-3 of the bar, from C4 up. */
+function fourBars(): SimpleNote[] {
+  const notes: SimpleNote[] = []
+  for (let bar = 0; bar < 4; bar++) {
+    for (let j = 0; j < 4; j++) notes.push({ midi: 60 + j, startBeat: bar * 4 + j, beats: 1 })
+  }
+  return notes
+}
+
+describe('extra notes and loop positions', () => {
+  it('keeps extra notes in a loop inside the loop', () => {
+    const { clock, driver, engine } = setup(fourBars())
+    engine.setLoop({ startBeat: 4, endBeat: 8 })
+    engine.setInputActive(true)
+    engine.startPlay()
+    // Bar 2 played correctly. Then wrong keys in the next count-in, which is past the loop's end.
+    for (const [midi, t] of [
+      [60, 2.0],
+      [61, 2.5],
+      [62, 3.0],
+      [63, 3.5],
+    ] as const) {
+      at(t, clock, driver)
+      engine.handleEvent(strike(midi, t))
+    }
+    at(4.4, clock, driver)
+    engine.handleEvent(strike(90, 4.4))
+    at(5.0, clock, driver)
+    engine.handleEvent(strike(90, 5.0))
+
+    const extras = (engine.getRunLog()?.entries ?? []).filter((e) => e.verdict === 'extra')
+    expect(extras).toHaveLength(2)
+    for (const e of extras) {
+      expect(e.beat).toBeGreaterThanOrEqual(4)
+      expect(e.beat).toBeLessThan(8)
+    }
+  })
+
+  it('keeps the real beat of an extra note outside a loop', () => {
+    const { clock, driver, engine } = setup(fourBars())
+    engine.setInputActive(true)
+    engine.startPlay()
+    at(4.4, clock, driver)
+    engine.handleEvent(strike(90, 4.4))
+
+    const extra = engine.getRunLog()?.entries.find((e) => e.verdict === 'extra')
+    expect(extra?.beat).toBeCloseTo(4.8, 6)
+  })
+})

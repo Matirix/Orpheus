@@ -916,7 +916,12 @@ export class GameEngine {
 
   /** The song position for an event at `time`. In Wait mode, the start beat of the group being waited for. */
   private positionAt(lap: Lap, time: number): number {
-    if (lap.mode !== 'wait') return lap.clock.beatAt(time)
+    if (lap.mode !== 'wait') {
+      const beat = lap.clock.beatAt(time)
+      if (this.loop === null) return beat
+      // A strike in a count-in belongs to the loop's first or last bar (clarification C-07).
+      return Math.min(Math.max(beat, lap.startBeat), lap.endBeat - 1e-3)
+    }
     return waitTarget(lap) ?? this.t
   }
 
