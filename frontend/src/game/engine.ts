@@ -6,6 +6,7 @@ import { FallingRenderer } from '../render/falling'
 import { FALLING_HEIGHT, noteName } from '../render/layout'
 import type { AudioClock } from '../playback/clock'
 import { midiToFrequency } from '../playback/clock'
+import type { ScoreNoteState, ScoreView } from '../render/score-view'
 import type { Hand, Song } from '../songs/types'
 import { meterBeats, songEndBeat } from '../songs/model'
 import { SongClock } from './clock'
@@ -103,6 +104,19 @@ interface Lap {
   heard: boolean
   totalNotes: number
   entries: VerdictEntry[]
+  /** The lap's notes by id, and their start beats (both in note order). */
+  byId: Map<string, GameNote>
+  starts: number[]
+  /** Notes in state hit, and extra strikes, so the score text needs no scan. */
+  hits: number
+  extras: number
+}
+
+/** The score states of one MusicXML symbol: the practice notes that share it, in start order. */
+interface SymbolSlot {
+  readonly notes: GameNote[]
+  readonly starts: number[]
+  shown: ScoreNoteState
 }
 
 /** Diagnostics are status text: a few updates a second is plenty. */
@@ -234,6 +248,23 @@ export class GameEngine {
   private rafHandle = 0
   private mounted = false
 
+  /** The score, when one is loaded. Without it the canvas staff is drawn. */
+  private view: ScoreView | null = null
+  /** Symbol id -> its practice notes. Only built while a score view is set. */
+  private symbols = new Map<string, SymbolSlot>()
+  /** Start beats of `notes`, in order, and how many of them the score has reached. */
+  private noteStarts: number[] = []
+  private scoreCursor = 0
+  /** The beat the score's states were last worked out for. */
+  private scoreBeat = -Infinity
+  /** The end beat of the last note in `notes`: Listen is done after it. */
+  private scoreEnd = 0
+  /** Listen: notes that have started and may still be sounding. */
+  private demoSounding: GameNote[] = []
+  /** The last set of keys sent to the keyboard, and a scratch set to build the next one in. */
+  private lit = new Set<number>()
+  private readonly litScratch = new Set<number>()
+
   constructor(options: EngineOptions) {
     this.clock = options.clock
     this.requestFrame =
@@ -295,6 +326,39 @@ export class GameEngine {
     this.refreshShown()
     this.lastLog = null
     this.resetNotes()
+    this.rebuildScore()
+  }
+
+  /** Attaches the score (or detaches it with null). The app loads the view; the engine only draws states on it. */
+  setScoreView(view: ScoreView | null): void {
+    this.view = view
+    this.rebuildScore()
+  }
+
+  /**
+   * Rebuilds the symbol index for the current notes and repaints the score from their states.
+   * The cursor starts again, so the next sync passes every note up to the current beat.
+   */
+  private rebuildScore(): void {
+    this.symbols = new Map()
+    this.noteStarts = this.notes.map((n) => n.s)
+    this.scoreCursor = 0
+    this.scoreBeat = -Infinity
+    this.scoreEnd = this.notes.reduce((end, n) => Math.max(end, n.s + n.d), 0)
+    if (!this.view) return
+    for (const n of this.notes) {
+      for (const id of n.symbolIds) {
+        let slot = this.symbols.get(id)
+        if (!slot) {
+          slot = { notes: [], starts: [], shown: 'pending' }
+          this.symbols.set(id, slot)
+        }
+        slot.notes.push(n)
+        slot.starts.push(n.s)
+      }
+    }
+    this.view.resetStates()
+    for (const [id, slot] of this.symbols) this.paintSymbol(id, slot)
   }
 
   setMode(mode: Mode): void {
@@ -312,8 +376,15 @@ export class GameEngine {
     this.stopPlay()
     this.stopDemo()
     this.practice = selection
-    for (const n of this.notes) n.scored = isSelected(n, selection)
+    // A new selection starts with every note pending, as a new run does.
+    this.provisionalUntil.clear()
+    for (const n of this.notes) {
+      n.scored = isSelected(n, selection)
+      n.state = 0
+      n.provisional = false
+    }
     this.refreshShown()
+    this.rebuildScore()
   }
 
   /** How unscored notes are shown, and whether they sound. Can change during a run. */
@@ -471,6 +542,7 @@ export class GameEngine {
     lap.heard = true
     const beat = this.positionAt(lap, corrected.time)
     this.record(lap, lap.judge.onEvent(corrected, beat))
+    if (lap.mode === 'wait') this.syncGroup(lap, beat)
     // The last group is complete, so the display stays on it.
     if (lap.mode === 'wait' && lap.judge.done) this.t = beat
     this.advanceRun()
@@ -603,6 +675,8 @@ export class GameEngine {
     this.metronome.reset(this.demoStart - this.demoCountIn - PAST_BEAT)
     this.t = this.demoStart - this.demoCountIn
     this.demoPlaying = true
+    this.demoSounding = []
+    this.rebuildScore()
     this.lastScoreText = ''
     this.setScore('Playing...')
     return null
@@ -651,13 +725,14 @@ export class GameEngine {
       ? 0
       : Math.min(Math.max((frameMs - this.lastFrameMs) / 1000, 0), MAX_DISPLAY_STEP_S)
     this.lastFrameMs = frameMs
-    const lit = this.demoPlaying
-      ? this.tickDemo()
-      : new Set([...this.detected, ...this.keyboard.manual])
+    if (this.demoPlaying) this.tickDemo()
+    const lit = this.litKeys()
     if (this.laps.length > 0) this.tickRun(dt)
     this.updateLamp()
 
-    this.staff.draw(this.shown, this.t, this.barBeats)
+    this.syncScore(this.t)
+    this.view?.update(this.t)
+    if (!this.view) this.staff.draw(this.shown, this.t, this.barBeats)
     this.falling.draw(
       this.shown,
       this.t,
@@ -670,22 +745,67 @@ export class GameEngine {
   }
 
   /** Advances the "Listen" playback clock and schedules upcoming notes. */
-  private tickDemo(): Set<number> {
+  private tickDemo(): void {
     const now = this.clock.now()
     this.t = this.songClock.beatAt(now)
     this.listenScheduler.tick(now, this.songClock, this.demoEnd)
     this.tickMetronome(this.songClock, this.demoStart, this.demoCountIn, this.demoEnd, now)
 
-    const active = new Set(this.keyboard.manual)
-    let done = true
-    for (const n of this.notes) {
-      if (this.t >= n.s) n.state = 1
-      if (this.t >= n.s && this.t < n.s + n.d) active.add(n.m)
-      if (this.t < n.s + n.d) done = false
-    }
-    if (this.loop !== null) done = this.t >= this.demoEnd
+    // Notes the cursor passes count as played (see syncScore); only the ones still sounding are kept.
+    this.syncScore(this.t)
+    this.demoSounding = this.demoSounding.filter((n) => this.t < n.s + n.d)
+    const done = this.loop !== null ? this.t >= this.demoEnd : this.t >= this.scoreEnd
     if (done) this.stopDemo('Finished')
-    return active
+  }
+
+  /**
+   * Moves the score's cursor to `beat`. A note the cursor passes is repainted; in Listen it
+   * also counts as played. A frame in which no note is passed does no work beyond a search.
+   */
+  private syncScore(beat: number): void {
+    const prev = this.scoreCursor
+    const next = countUpTo(this.noteStarts, beat)
+    this.scoreBeat = beat
+    if (next === prev) return
+    this.scoreCursor = next
+    const forward = next > prev
+    for (let i = Math.min(prev, next); i < Math.max(prev, next); i++) {
+      const n = this.notes[i]
+      if (!n) continue
+      if (forward && this.demoPlaying) {
+        if (n.state === 0) n.state = 1
+        if (beat < n.s + n.d) this.demoSounding.push(n)
+      }
+      this.paintNote(n)
+    }
+  }
+
+  /** The keys to light: those held, plus those the notes (Listen) or the microphone (Play) sound. */
+  private litKeys(): Set<number> {
+    const next = this.litScratch
+    next.clear()
+    for (const m of this.keyboard.manual) next.add(m)
+    if (this.demoPlaying) for (const n of this.demoSounding) next.add(n.m)
+    else for (const m of this.detected) next.add(m)
+    // A new set is made only when the keys change, so an idle frame allocates nothing.
+    if (!sameSet(next, this.lit)) this.lit = new Set(next)
+    return this.lit
+  }
+
+  /** Repaints the symbols of one note. A symbol shows the note that is current for it, so most notes change nothing. */
+  private paintNote(n: GameNote): void {
+    for (const id of n.symbolIds) {
+      const slot = this.symbols.get(id)
+      if (slot) this.paintSymbol(id, slot)
+    }
+  }
+
+  private paintSymbol(id: string, slot: SymbolSlot): void {
+    const note = slot.notes[Math.max(0, countUpTo(slot.starts, this.scoreBeat) - 1)]
+    const next: ScoreNoteState = note ? scoreStateOf(note) : 'pending'
+    if (next === slot.shown) return
+    slot.shown = next
+    this.view?.setNoteState([id], next)
   }
 
   /** Per-frame work for a run: display position, lap timing, finalizing and the run's end. */
@@ -727,14 +847,9 @@ export class GameEngine {
     const lap = this.current()
     if (!lap) return
     if (lap.mode !== 'wait') this.t = lap.clock.beatAt(this.clock.now())
-    for (const n of lap.notes) {
-      n.state = lap.judge.stateOf(n.id)
-      if (n.state !== 0 && n.provisional) this.clearProvisional(n.id)
-    }
     this.publishExpected()
-    const extra = lap.entries.filter((e) => e.verdict === 'extra').length
-    const tail = extra > 0 ? ` · ${extra} extra` : ''
-    const hits = lap.notes.filter((n) => n.state === 1).length
+    const tail = lap.extras > 0 ? ` · ${lap.extras} extra` : ''
+    const hits = lap.hits
     // The first lap's text waits for its song start; later laps always show their counts.
     const songStart = lap.mode === 'timed' ? lap.startBeat : 0
     if (lap.index > 0 || this.t >= songStart) {
@@ -799,18 +914,54 @@ export class GameEngine {
     if (!pick) return
     pick.provisional = true
     this.provisionalUntil.set(pick.id, this.clock.now() + PROVISIONAL_SECONDS)
+    this.paintNote(pick)
   }
 
   private clearProvisional(id: string): void {
     this.provisionalUntil.delete(id)
     const n = this.notes.find((note) => note.id === id)
-    if (n) n.provisional = false
+    if (n) {
+      n.provisional = false
+      this.paintNote(n)
+    }
   }
 
+  /** Stores verdicts, and copies the state of each note they name. */
   private record(lap: Lap, entries: VerdictEntry[]): void {
     if (entries.length === 0) return
     lap.entries.push(...entries)
     this.runEntries.push(...entries)
+    for (const e of entries) {
+      if (e.verdict === 'extra') lap.extras++
+      const n = e.noteId === null ? undefined : lap.byId.get(e.noteId)
+      if (n) this.syncNote(lap, n)
+    }
+  }
+
+  /** Copies the judge's state to a note. Only a change does anything. */
+  private syncNote(lap: Lap, n: GameNote): void {
+    const state = lap.judge.stateOf(n.id)
+    if (state === n.state) return
+    if (n.state === 1) lap.hits--
+    if (state === 1) lap.hits++
+    n.state = state
+    if (state !== 0 && n.provisional) {
+      n.provisional = false
+      this.provisionalUntil.delete(n.id)
+    }
+    this.paintNote(n)
+  }
+
+  /**
+   * Wait mode: a group that is partly played changes state without a verdict, so the
+   * notes starting at the group's beat are checked here. Completed groups already had verdicts.
+   */
+  private syncGroup(lap: Lap, beat: number): void {
+    for (let i = lowerBound(lap.starts, beat - GROUP_EPSILON_BEATS); i < lap.starts.length; i++) {
+      if ((lap.starts[i] ?? Infinity) > beat + GROUP_EPSILON_BEATS) break
+      const n = lap.notes[i]
+      if (n) this.syncNote(lap, n)
+    }
   }
 
   /**
@@ -901,6 +1052,7 @@ export class GameEngine {
     this.notes = lap.notes
     this.refreshShown()
     this.lastScoreText = ''
+    this.rebuildScore()
   }
 
   /** Builds a timed lap. Its count-in starts at `time`, and its clock keeps the song's own beats. */
@@ -952,6 +1104,10 @@ export class GameEngine {
       heard: false,
       totalNotes: judged.length,
       entries: [],
+      byId: new Map(notes.map((n) => [n.id, n])),
+      starts: notes.map((n) => n.s),
+      hits: 0,
+      extras: 0,
     }
   }
 
@@ -994,6 +1150,10 @@ export class GameEngine {
       heard: false,
       totalNotes: judged.length,
       entries: [],
+      byId: new Map(notes.map((n) => [n.id, n])),
+      starts: notes.map((n) => n.s),
+      hits: 0,
+      extras: 0,
     }
   }
 
@@ -1031,6 +1191,7 @@ export class GameEngine {
     this.lastProgress = null
     this.provisionalUntil.clear()
     for (const n of this.notes) n.provisional = false
+    this.rebuildScore()
     this.publishExpected()
     for (const cb of this.runEndSubs) {
       try {
@@ -1244,6 +1405,45 @@ function cmpId(a: string, b: string): number {
 
 function sameList(a: readonly number[], b: readonly number[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function sameSet(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
+  if (a.size !== b.size) return false
+  for (const v of a) if (!b.has(v)) return false
+  return true
+}
+
+/** How many of the sorted values are at or before `beat`. */
+function countUpTo(sorted: readonly number[], beat: number): number {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((sorted[mid] ?? Infinity) <= beat) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** The index of the first sorted value that is at or after `value`. */
+function lowerBound(sorted: readonly number[], value: number): number {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((sorted[mid] ?? Infinity) < value) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** What the score shows for one note. A note that is not scored is muted, whatever its state. */
+function scoreStateOf(n: GameNote): ScoreNoteState {
+  if (!n.scored) return 'muted'
+  if (n.provisional) return 'provisional'
+  if (n.state === 1) return 'hit'
+  if (n.state === 2) return 'missed'
+  return 'pending'
 }
 
 export { noteName }
