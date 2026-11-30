@@ -14,7 +14,8 @@ export interface FalseSample {
 /**
  * The D1 rule (see README). A detection counts as false if the real TimedJudge calls it
  * `extra`, or if scoreEvents leaves it unmatched and a label has the same pitch within
- * 150 ms. Confidence is not used, because Basic Pitch's harmonic ghosts are often confident.
+ * 150 ms. The judge's `extra` verdict uses its 0.7 confidence limit. The same-pitch rule ignores confidence.
+ * This rule is provisional until the user confirms it (C-09).
  */
 export function countFalseNotes(
   notes: readonly LabelledNote[],

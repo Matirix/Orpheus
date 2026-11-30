@@ -73,7 +73,11 @@ Each run prints two false-note numbers:
 - **False**: every detection that matched no label. This is the raw count.
 - **Counted**: the number checked against `maxFalse`. A detection is counted when the
   real `TimedJudge` calls it `extra`, or when it is unmatched and a label has the same
-  pitch within 150 ms. Confidence is not used.
+  pitch within 150 ms. The judge's `extra` verdict uses its 0.7 confidence limit. The
+  same-pitch rule ignores confidence.
+
+This counting rule (decision D1, option A) is provisional until the user confirms it (C-09 in
+`specs/00-clarifications.md`). The raw false count is always printed.
 
 Why: Basic Pitch often adds harmonic "ghosts" to a real note, such as a C5 for a played
 C4, with confidence up to about 0.77. The app marks an unmatched note `unsure` when its
