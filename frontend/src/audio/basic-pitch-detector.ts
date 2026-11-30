@@ -17,6 +17,11 @@ import {
   PitchModel,
   type ModelOutput,
 } from './pitch-model'
+import type {
+  ExpectedWorkletInput,
+  ExpectedWorkletOutput,
+} from './expected-messages'
+import expectedWorkletUrl from './expected.worklet.ts?worker&url'
 import { CAPTURE_WORKLET_SRC, type CaptureBatch } from './worklet'
 
 const READBACK: Record<string, [number, number]> = {
@@ -33,6 +38,12 @@ const MIC_MUTED = 'The microphone was muted. Press Play to start again.'
 const AUDIO_STOPPED = 'Audio was interrupted. Press Play to start again.'
 const DETECTION_STOPPED =
   'Note detection stopped working. Press Play to try again.'
+/** A provisional hit within this time of a Basic Pitch onset of the same pitch is already confirmed. */
+const CONFIRM_WINDOW_S = 0.15
+/** How much Basic Pitch onset history is kept for that check. */
+const ONSET_MEMORY_S = 1
+/** Provisional feedback is unreliable above this sample rate, so only Basic Pitch runs there. */
+const EXPECTED_MAX_RATE = 48000
 
 /** One microphone run. Only the current run (matching runId) may do anything. */
 interface Capture {
@@ -55,6 +66,12 @@ interface Capture {
   readonly listeners: AbortController
   /** The next pass, so stop() can cancel it. */
   timer: ReturnType<typeof setTimeout> | null
+  /** The expected-note worklet, if it loaded. It listens to the same source. */
+  expectedNode: AudioWorkletNode | null
+  /** Recent Basic Pitch onsets, for the duplicate check. */
+  confirmed: NoteOnEvent[]
+  /** Time of the newest Basic Pitch onset in this run. */
+  newestOnset: number
 }
 
 /** Adds cb to the set and returns the function that removes only that callback. */
@@ -129,6 +146,9 @@ export class BasicPitchDetector implements NoteDetector {
   private baseLatencyMs: number | null = null
   private outputLatencyMs: number | null = null
   private settings: DetectorSettings = { ...DEFAULT_DETECTOR_SETTINGS }
+  /** The latest expected pitches. Kept even before Play, and sent to the worklet when it loads. */
+  private expected: number[] = []
+  private expectedWarned = false
 
   constructor(model: PitchModel = new PitchModel()) {
     this.model = model
@@ -157,6 +177,9 @@ export class BasicPitchDetector implements NoteDetector {
       watermark: 0,
       listeners: new AbortController(),
       timer: null,
+      expectedNode: null,
+      confirmed: [],
+      newestOnset: -Infinity,
     }
     this.capture = capture
     this.failedPasses = 0
@@ -229,7 +252,65 @@ export class BasicPitchDetector implements NoteDetector {
       this.stop()
       throw err
     }
+    // Optional: Basic Pitch runs even if this fails, so Play does not wait for it.
+    void this.startExpected(capture)
     void this.pass(id)
+  }
+
+  /** Loads the expected-note worklet on the same microphone. A failure is logged once and otherwise ignored. */
+  private async startExpected(capture: Capture): Promise<void> {
+    if (capture.ctx.sampleRate > EXPECTED_MAX_RATE) return
+    const id = capture.id
+    try {
+      await capture.ctx.audioWorklet.addModule(expectedWorkletUrl)
+      this.assertCurrent(id)
+      const node = new AudioWorkletNode(capture.ctx, 'orpheus-expected')
+      capture.source?.connect(node)
+      node.port.onmessage = (e: MessageEvent<ExpectedWorkletOutput>) =>
+        this.onExpectedHit(id, capture, e.data)
+      capture.expectedNode = node
+      this.postToExpected({ type: 'gate', rms: this.settings.gate })
+      this.postToExpected({ type: 'expected', midis: [...this.expected] })
+    } catch (err) {
+      if (this.runId !== id) return
+      if (!this.expectedWarned) {
+        this.expectedWarned = true
+        console.warn(
+          'Expected-note detection is off. Basic Pitch still runs.',
+          err
+        )
+      }
+    }
+  }
+
+  private postToExpected(message: ExpectedWorkletInput): void {
+    this.capture?.expectedNode?.port.postMessage(message)
+  }
+
+  /**
+   * A provisional hit from the expected-note worklet. It is only a hint: it never
+   * changes the audio pipeline, so it stays out of the progress and onset state.
+   */
+  private onExpectedHit(
+    id: number,
+    capture: Capture,
+    hit: ExpectedWorkletOutput
+  ): void {
+    if (this.runId !== id) return
+    if (!this.expected.includes(hit.midi)) return // unexpected, or no longer expected
+    const time = hit.frame / capture.ctx.sampleRate
+    if (time <= capture.watermark + TOLERANCE_S) return // stale: already decided
+    const confirmed = capture.confirmed.some(
+      (c) => c.midi === hit.midi && Math.abs(c.time - time) <= CONFIRM_WINDOW_S
+    )
+    if (confirmed) return
+    this.send(id, this.eventCbs, {
+      midi: hit.midi,
+      time,
+      confidence: hit.confidence,
+      source: 'expected',
+      provisional: true,
+    })
   }
 
   private assertCurrent(id: number): void {
@@ -389,7 +470,13 @@ export class BasicPitchDetector implements NoteDetector {
     // Events come before the progress that finalises them.
     for (const event of update.events) {
       if (this.runId !== id) return
+      capture.confirmed.push(event)
+      capture.newestOnset = Math.max(capture.newestOnset, event.time)
       this.send(id, this.eventCbs, event)
+    }
+    if (update.events.length > 0) {
+      const cutoff = capture.newestOnset - ONSET_MEMORY_S
+      capture.confirmed = capture.confirmed.filter((c) => c.time >= cutoff)
     }
     this.publish(id, capture, update.progress)
 
@@ -433,6 +520,11 @@ export class BasicPitchDetector implements NoteDetector {
       capture.node.port.onmessage = null
       capture.node.disconnect()
     }
+    if (capture.expectedNode) {
+      capture.expectedNode.port.postMessage({ type: 'expected', midis: [] })
+      capture.expectedNode.port.onmessage = null
+      capture.expectedNode.disconnect()
+    }
     capture.source?.disconnect()
     for (const t of capture.stream?.getTracks() ?? []) t.stop()
     if (capture.ownsCtx) {
@@ -471,8 +563,10 @@ export class BasicPitchDetector implements NoteDetector {
     return addListener(this.interruptedCbs, cb)
   }
 
-  // Expected-note hints are not used yet, so this detector ignores them.
-  setExpected(): void {}
+  setExpected(midis: readonly number[]): void {
+    this.expected = [...midis]
+    this.postToExpected({ type: 'expected', midis: [...midis] })
+  }
 
   /** Checks everything first, so a bad value leaves the old settings in place. */
   setSettings(settings: Partial<DetectorSettings>): void {
@@ -484,6 +578,9 @@ export class BasicPitchDetector implements NoteDetector {
       !Object.hasOwn(READBACK, next.speed)
     ) {
       throw new RangeError('Detector settings are out of range.')
+    }
+    if (next.gate !== this.settings.gate) {
+      this.postToExpected({ type: 'gate', rms: next.gate })
     }
     this.settings = next
   }

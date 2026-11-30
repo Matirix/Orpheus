@@ -59,12 +59,15 @@ class FakeContext extends FakeTarget {
 
 class FakeWorkletNode {
   static instances: FakeWorkletNode[] = []
-  readonly port: { onmessage: ((e: MessageEvent) => void) | null } = {
-    onmessage: null,
-  }
+  readonly name: string
+  readonly port: {
+    onmessage: ((e: MessageEvent) => void) | null
+    postMessage: ReturnType<typeof vi.fn>
+  } = { onmessage: null, postMessage: vi.fn() }
   readonly disconnect = vi.fn()
 
-  constructor() {
+  constructor(_ctx: unknown, name: string) {
+    this.name = name
     FakeWorkletNode.instances.push(this)
   }
 }
@@ -101,7 +104,9 @@ function markedBatch(): Float32Array {
 }
 
 function feedBatch(samples: Float32Array): void {
-  const node = FakeWorkletNode.instances.at(-1)
+  const node = FakeWorkletNode.instances
+    .filter((n) => n.name === 'orpheus-capture')
+    .at(-1)
   node?.port.onmessage?.({
     data: { frame: nextFrame, samples },
   } as MessageEvent)
