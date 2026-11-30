@@ -101,6 +101,8 @@ interface FakeStream {
 }
 
 const FRAME_COUNT = MODEL_FRAMES * MODEL_PITCHES
+/** The capture rate the fake context reports. */
+const FEED_RATE = 22050
 
 function silentOutput(): ModelOutput {
   return {
@@ -498,7 +500,35 @@ describe('detector lifecycle', () => {
 
     expect(seen[0]).toEqual({ lit: new Set([60]), peak: 0.75 })
 
+    // Silence does not drop the peak at once: it covers the last two seconds of audio.
     await vi.advanceTimersByTimeAsync(5)
+    expect(detector.getDiagnostics().peakProb).toBeGreaterThan(0.7)
+  })
+
+  it('decays the reported peak to zero over the last two seconds of audio', async () => {
+    const onsets = new Float32Array(FRAME_COUNT)
+    onsets[0] = 0.8
+    const model = fakeModel()
+    model.run.mockResolvedValueOnce({ frames: new Float32Array(FRAME_COUNT), onsets })
+    const detector = makeDetector(asModel(model))
+    await startDetector(detector, context)
+    await vi.advanceTimersByTimeAsync(0)
+    // A later pass with no onsets does not drop the peak: it only decays.
+    expect(detector.getDiagnostics().peakProb).toBeCloseTo(0.8, 1)
+
+    // Silent audio, measured in its own samples: about 23 ms per 512-sample batch.
+    const silence = async (seconds: number) => {
+      for (let i = 0; i < Math.round((seconds * FEED_RATE) / 512); i++) {
+        feedLoud(0, 1)
+        await vi.advanceTimersByTimeAsync(23)
+      }
+    }
+    await silence(1)
+    const halfway = detector.getDiagnostics().peakProb
+    expect(halfway).toBeGreaterThan(0.2)
+    expect(halfway).toBeLessThan(0.6)
+
+    await silence(1.5)
     expect(detector.getDiagnostics().peakProb).toBe(0)
   })
 
