@@ -120,6 +120,7 @@ interface Handlers {
   onProgress(progress: DetectionProgress): void
   onInterrupted(reason: string): void
   cancelIfActive(): void
+  takeOverIfActive(): void
   unmount(): void
 }
 
@@ -609,10 +610,11 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
       // Setup's own start: the profile just loaded is what Cancel and Skip return to.
       if (micRef.current === 'starting') {
         snapshotRef.current = { settings: detector.getSettings(), offsetMs: engine.getInputOffset() }
+      } else if (stateRef.current.step !== 'idle') {
+        // Setup is open and this is not its own start, so Play is starting.
+        takeOver()
       }
       syncView()
-      // Setup owns the microphone, so this start is Play taking it over.
-      if (micRef.current === 'on') takeOver()
     },
     onLevel(rms, peak, time) {
       const run = runRef.current
@@ -678,6 +680,9 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     cancelIfActive() {
       if (stateRef.current.step !== 'idle') cancelSetup()
     },
+    takeOverIfActive() {
+      if (stateRef.current.step !== 'idle') takeOver()
+    },
     unmount() {
       if (saveRef.current !== null) {
         clearTimeout(saveRef.current)
@@ -718,6 +723,11 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
       handlersRef.current?.unmount()
     }
   }, [getDetector])
+
+  // Play is running, so setup closes without stopping the microphone Play uses.
+  useEffect(() => {
+    if (running) handlersRef.current?.takeOverIfActive()
+  }, [running])
 
   // A song change or a Listen start ends setup, as Cancel does.
   useEffect(() => {

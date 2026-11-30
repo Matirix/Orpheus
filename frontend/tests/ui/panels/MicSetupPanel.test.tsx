@@ -477,6 +477,43 @@ describe('microphone setup panel', () => {
     expect(harness.detector.stop).not.toHaveBeenCalled()
   })
 
+  it('releases only its own microphone run: Play starts while setup has no mic', async () => {
+    // Setup is open, but no step has started the microphone: Play must still close it.
+    renderPanel()
+    await tap('Set up microphone')
+    act(() => harness.detector.emitStarted(LABEL))
+    expect(screen.queryByRole('button', { name: 'Cancel setup' })).toBeNull()
+    expect(harness.detector.stop).not.toHaveBeenCalled()
+  })
+
+  it('releases only its own microphone run: Play starts after the no-sound error', async () => {
+    seedProfile('Other @ 48000 Hz', {}, 200)
+    renderPanel()
+    await tap('Set up microphone')
+    await tap('Start step')
+    act(() => vi.advanceTimersByTime(2000))
+    expect(screen.getByRole('alert').textContent).toBe(NO_SOUND)
+    expect(harness.detector.stop).toHaveBeenCalledTimes(1)
+
+    // Play starts on another input: setup closes, that input's timing is used, and
+    // the microphone is not stopped a second time.
+    act(() => harness.detector.emitStarted('Other'))
+    expect(screen.queryByRole('button', { name: 'Cancel setup' })).toBeNull()
+    expect(harness.engine.getInputOffset()).toBe(200)
+    expect(harness.detector.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases only its own microphone run: Play is running when setup opens', async () => {
+    const view = renderPanel()
+    await tap('Set up microphone')
+    expect(screen.getByRole('button', { name: 'Cancel setup' })).toBeTruthy()
+    // Play starts without the detector announcing it to the panel first.
+    view.rerender(<MicSetupPanel {...harness.props} running />)
+    expect(screen.queryByRole('button', { name: 'Cancel setup' })).toBeNull()
+    expect(harness.engine.getInputOffset()).toBeNull()
+    expect(harness.detector.stop).not.toHaveBeenCalled()
+  })
+
   it('releases only its own microphone run: a start that Play aborts', async () => {
     harness.detector.start.mockImplementationOnce(async () => {
       throw new DOMException('Start was cancelled.', 'AbortError')
