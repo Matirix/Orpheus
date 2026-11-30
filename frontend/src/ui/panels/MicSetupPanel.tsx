@@ -593,6 +593,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
 
   handlersRef.current = {
     onStarted(detector, label) {
+      // A change still waiting for its save belongs to the input that was active, so save it first.
+      flushSave()
       const key = `${label} @ ${detector.getDiagnostics().ctxSampleRate} Hz`
       inputKeyRef.current = key
       setInputName(key)
@@ -681,11 +683,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
       if (stateRef.current.step !== 'idle') takeOver()
     },
     unmount() {
-      if (saveRef.current !== null) {
-        clearTimeout(saveRef.current)
-        saveRef.current = null
-        persist()
-      }
+      flushSave()
       genRef.current++
       stopRun()
       stopOwnMic()
@@ -743,6 +741,14 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     if (setup.step !== 'idle') headingRef.current?.focus()
   }, [setup.step])
 
+  /** Saves a change that is still waiting for its delay, now. */
+  function flushSave(): void {
+    if (saveRef.current === null) return
+    clearTimeout(saveRef.current)
+    saveRef.current = null
+    persist()
+  }
+
   function persist(): void {
     const key = inputKeyRef.current
     const detector = detectorRef.current
@@ -771,6 +777,11 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     const key = inputKeyRef.current
     if (!key) return
     setForgetAsk(false)
+    // A save still waiting must not recreate the profile being forgotten.
+    if (saveRef.current !== null) {
+      clearTimeout(saveRef.current)
+      saveRef.current = null
+    }
     if (!removeInputProfile(key)) {
       setWarning('The saved settings could not be removed.')
       return

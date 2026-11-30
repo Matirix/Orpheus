@@ -589,6 +589,15 @@ describe('microphone setup panel', () => {
     })
     expect(storedProfile(KEY)?.settings.onsetThreshold).toBe(0.65)
 
+    // A change still waiting for its save, when the input starts again, is kept.
+    fireEvent.change(screen.getByLabelText('Note sensitivity'), { target: { value: '0.7' } })
+    act(() => harness.detector.emitStarted(LABEL))
+    act(() => {
+      vi.advanceTimersByTime(600)
+    })
+    expect(harness.detector.getSettings().onsetThreshold).toBe(0.7)
+    expect(storedProfile(KEY)?.settings.onsetThreshold).toBe(0.7)
+
     // A change that is still pending when the panel unmounts is saved then.
     const writes = vi.spyOn(window.localStorage, 'setItem')
     fireEvent.change(screen.getByLabelText('Silence gate'), { target: { value: '0.004' } })
@@ -642,6 +651,15 @@ describe('microphone setup panel', () => {
     expect(storedProfile(KEY)).toBeUndefined()
     expect(harness.engine.getInputOffset()).toBeNull()
     expect(harness.detector.getSettings()).toEqual(DEFAULT_DETECTOR_SETTINGS)
+
+    // A change still waiting to be saved must not bring the forgotten profile back.
+    fireEvent.change(screen.getByLabelText('Note sensitivity'), { target: { value: '0.7' } })
+    await tap('Forget this microphone')
+    await tap('Yes, forget it')
+    act(() => {
+      vi.advanceTimersByTime(600)
+    })
+    expect(storedProfile(KEY)).toBeUndefined()
   })
 
   it('still uses settings that cannot be saved', async () => {
