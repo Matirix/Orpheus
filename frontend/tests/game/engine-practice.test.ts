@@ -4,7 +4,7 @@ import type { NoteOnEvent } from '../../src/audio/events'
 import { midiToFrequency } from '../../src/playback/clock'
 import { createSong } from '../../src/songs/model'
 import type { Hand, Song } from '../../src/songs/types'
-import { FakeClock, makeDriver } from './fakes'
+import { DeadClock, FakeClock, makeDriver } from './fakes'
 
 interface SimpleNote {
   midi: number
@@ -147,18 +147,76 @@ describe('accompaniment', () => {
     ['show again', (e: GameEngine) => e.setOtherNotes('show')],
     ['wait mode', (e: GameEngine) => e.setMode('wait')],
     ['new song', (e: GameEngine) => e.setSong(TWO_HANDS)],
+    ['setPractice', (e: GameEngine) => e.setPractice({ kind: 'all' })],
+    [
+      'normal end',
+      (_: GameEngine, clock: FakeClock, driver: ReturnType<typeof makeDriver>) => {
+        clock.time = 30
+        driver.step(0)
+      },
+    ],
   ])('starts and stops accompaniment cleanly (%s)', (_, end) => {
     const { clock, driver, engine } = setup(TWO_HANDS, 'timed')
     engine.setPractice({ kind: 'hand', hand: 'left' })
     engine.setOtherNotes('play')
     engine.startPlay()
+    // the right hand's note on beat 1 (1.5 s) is already playing before each ending;
+    // the run is still going at 1.6 s, so the ending is the one under test
+    clock.time = 1.6
+    driver.step(16)
+    expect(clock.played.length).toBeGreaterThan(0)
     const before = clock.released
-    end(engine)
+    end(engine, clock, driver)
     expect(clock.released).toBeGreaterThan(before)
     const played = clock.played.length
     clock.time = 4
     driver.step(16)
     expect(clock.played.length).toBe(played)
+  })
+
+  it('plays a later accompaniment note when turned on mid-run', () => {
+    const { clock, driver, engine } = setup(
+      partsSong([
+        { name: 'Right', notes: [{ midi: 64, startBeat: 1, beats: 1, hand: 'right' }, { midi: 65, startBeat: 3, beats: 1, hand: 'right' }] },
+        { name: 'Left', notes: [{ midi: 60, startBeat: 0, beats: 1, hand: 'left' }] },
+      ]),
+      'timed'
+    )
+    engine.setPractice({ kind: 'hand', hand: 'left' })
+    engine.startPlay()
+    // 64 (1.5 s) passes before accompaniment is on
+    clock.time = 1.7
+    driver.step(16)
+    engine.setOtherNotes('play')
+    clock.time = 3.6
+    driver.step(16)
+    const freqs = clock.played.map((p) => p.freq)
+    expect(freqs).toContain(midiToFrequency(65))
+    expect(freqs).not.toContain(midiToFrequency(64))
+  })
+
+  it('starts a run without accompaniment when the sound is not ready', () => {
+    const clock = new DeadClock()
+    const driver = makeDriver(clock)
+    const engine = new GameEngine({
+      clock,
+      requestFrame: driver.requestFrame,
+      cancelFrame: driver.cancelFrame,
+    })
+    engine.setSong(TWO_HANDS)
+    engine.setMode('timed')
+    const falling = document.createElement('canvas')
+    const staff = document.createElement('canvas')
+    vi.spyOn(falling, 'getContext').mockReturnValue(null)
+    vi.spyOn(staff, 'getContext').mockReturnValue(null)
+    engine.mount(document.createElement('div'), falling, staff, 1200)
+    engine.setPractice({ kind: 'hand', hand: 'left' })
+    engine.setOtherNotes('play')
+    engine.startPlay()
+    expect(engine.getStatus().playRunning).toBe(true)
+    clock.time = 3
+    driver.step(16)
+    expect(clock.played).toEqual([])
   })
 
   it('starts accompaniment from the current beat', () => {

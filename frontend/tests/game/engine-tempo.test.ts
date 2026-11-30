@@ -74,6 +74,23 @@ interface LapView {
   index: number
   endTime: number | null
   countInBeats: number
+  openTime: number
+  clock: { timeOf(beat: number): number; beatAt(time: number): number }
+}
+
+function strike(midi: number, time: number) {
+  return { midi, time, confidence: 0.9, source: 'mic' as const, provisional: false }
+}
+
+function progress(finalizedUntil: number) {
+  return { finalizedUntil, gap: null }
+}
+
+/** The newest lap, and the time of its first note, from its own clock. */
+function newest(engine: GameEngine): LapView {
+  const lap = laps(engine).at(-1)
+  if (!lap) throw new Error('no lap')
+  return lap
 }
 function laps(engine: GameEngine): LapView[] {
   return (engine as unknown as { laps: LapView[] }).laps
@@ -119,6 +136,18 @@ describe('practice speed', () => {
     engine.setSpeed(50)
     driver.step(0)
     expect(Math.abs(beatOf(engine) - before)).toBeLessThan(1e-9)
+    // a judged note keeps its result; a pending note moves with the new speed
+    const judged = setup(songOf(ONE_BEAT_NOTES))
+    judged.engine.startPlay()
+    at(2.0, judged.clock, judged.driver)
+    judged.engine.handleEvent(strike(60, 2.0))
+    at(2.2, judged.clock, judged.driver)
+    judged.engine.setSpeed(50) // beat 1 moves from 2.5 s to 2.8 s
+    judged.engine.handleEvent(strike(61, 2.8))
+    expect(judged.engine.getRunLog()?.entries.map((e) => [e.midi, e.verdict, e.offsetMs])).toEqual([
+      [60, 'hit', 0],
+      [61, 'hit', 0],
+    ])
   })
 
   it('keeps earlier laps unchanged', () => {
@@ -137,6 +166,41 @@ describe('practice speed', () => {
     at(9, clock, driver)
     engine.setSpeed(50)
     expect(laps(engine)[0]?.endTime).toBe(earlier)
+    // 1: the newest lap's end follows its new speed
+    const endCase = setup(songOf([{ midi: 60, startBeat: 0, beats: 1 }]))
+    endCase.engine.setLoop(rangeFromMeasures(songOf([{ midi: 60, startBeat: 0, beats: 1 }]), 0, 0))
+    endCase.engine.startPlay()
+    at(4.5, endCase.clock, endCase.driver)
+    endCase.engine.setSpeed(50)
+    const retimed = newest(endCase.engine)
+    // at 50% (1 beat a second), beat 4 is (4 - beatAt(4.5)) beats away from 4.5 s
+    expect(retimed.endTime).toBeCloseTo(4.5 + (4 - retimed.clock.beatAt(4.5)) / 1, 6)
+
+    // 2: a speed change after a lap's end, with no frame in between, first creates that lap
+    const dueCase = setup(songOf([{ midi: 60, startBeat: 0, beats: 1 }]))
+    dueCase.engine.setLoop(rangeFromMeasures(songOf([{ midi: 60, startBeat: 0, beats: 1 }]), 0, 0))
+    dueCase.engine.startPlay()
+    dueCase.clock.time = 4.2
+    dueCase.engine.setSpeed(50)
+    const due = newest(dueCase.engine)
+    expect(due.index).toBe(1)
+    // lap 1 began at lap 0's end (4 s), and at 50% its end is 4.2 + (4 - beatAt(4.2)) / 1
+    expect(due.endTime).toBeCloseTo(4.2 + (4 - due.clock.beatAt(4.2)) / 1, 6)
+
+    // 3: a lap that heard an event keeps its window when it is slowed and then sped up again
+    const heardCase = setup(songOf([{ midi: 60, startBeat: 0, beats: 1 }]))
+    heardCase.engine.setLoop(rangeFromMeasures(songOf([{ midi: 60, startBeat: 0, beats: 1 }]), 0, 0))
+    heardCase.engine.setInputActive(true)
+    heardCase.engine.startPlay()
+    at(4.0, heardCase.clock, heardCase.driver)
+    heardCase.clock.time = 5.8
+    heardCase.engine.handleEvent(strike(60, 5.8))
+    heardCase.clock.time = 5.0
+    heardCase.engine.setSpeed(50)
+    const beforeSpeedUp = newest(heardCase.engine).openTime
+    heardCase.clock.time = 5.5
+    heardCase.engine.setSpeed(100)
+    expect(newest(heardCase.engine).openTime).toBeGreaterThanOrEqual(beforeSpeedUp - 1e-9)
   })
 
   it('changes listen speed without duplicate notes', () => {
@@ -272,7 +336,8 @@ describe('practice speed', () => {
   })
 
   it('separates manual and automatic speed changes', () => {
-    const song = songOf(NOTES)
+    // One note on beat 0 of a 4/4 song. At 50% the count-in is 4 s, so each lap is 8 s, and its note is 4 s in.
+    const song = songOf([{ midi: 60, startBeat: 0, beats: 1 }])
     const { clock, driver, engine } = setup(song)
     const range = rangeFromMeasures(song, 0, 0)
     if (!range) throw new Error('bad range')
@@ -280,16 +345,44 @@ describe('practice speed', () => {
     engine.setSpeed(50)
     engine.setInputActive(true)
     engine.startPlay()
-    // Lap 0 is clean once, so the ramp counts 1 of 2.
-    engine.handleEvent({ midi: 60, time: 4, confidence: 0.9, source: 'mic', provisional: false })
-    at(8.5, clock, driver)
-    engine.handleProgress({ finalizedUntil: 8.5, gap: null })
+    // lap 0 is clean: 1 of 2
+    engine.handleEvent(strike(60, 4.0))
+    const end0 = newest(engine).endTime ?? 0
+    at(end0 + 0.5, clock, driver)
+    engine.handleProgress(progress(end0 + 0.5))
     expect(engine.getSpeed()).toBe(50)
-    // A change by hand resets the count: the next clean lap is only the first again.
+    // a change by hand resets the count, so lap 1 (clean) is 1 of 2 again, and does not raise the speed
     engine.setSpeed(60)
-    engine.handleEvent({ midi: 60, time: 12, confidence: 0.9, source: 'mic', provisional: false })
-    at(16.5, clock, driver)
-    engine.handleProgress({ finalizedUntil: 16.5, gap: null })
+    engine.handleEvent(strike(60, newest(engine).clock.timeOf(0)))
+    const end1 = newest(engine).endTime ?? 0
+    at(end1 + 0.01, clock, driver)
+    engine.handleProgress(progress(end1 + 0.5))
+    expect(engine.getSpeed()).toBe(60)
+    // lap 2 is the second clean lap: the speed goes up
+    engine.handleEvent(strike(60, newest(engine).clock.timeOf(0)))
+    const end2 = newest(engine).endTime ?? 0
+    at(end2 + 0.01, clock, driver)
+    engine.handleProgress(progress(end2 + 0.5))
+    expect(engine.getSpeed()).toBe(65)
+  })
+
+  it('does not reset the ramp count when the ramp changes the speed', () => {
+    // A ramp of one clean lap raises the speed after each clean lap, so two clean laps raise it twice.
+    const song = songOf([{ midi: 60, startBeat: 0, beats: 1 }])
+    const { clock, driver, engine } = setup(song)
+    engine.setLoop(rangeFromMeasures(song, 0, 0), { cleanLaps: 1, stepPercent: 5, maxPercent: 100 })
+    engine.setSpeed(50)
+    engine.setInputActive(true)
+    engine.startPlay()
+    engine.handleEvent(strike(60, 4.0))
+    const end0 = newest(engine).endTime ?? 0
+    at(end0 + 0.5, clock, driver)
+    engine.handleProgress(progress(end0 + 0.5))
+    expect(engine.getSpeed()).toBe(55)
+    engine.handleEvent(strike(60, newest(engine).clock.timeOf(0)))
+    const end1 = newest(engine).endTime ?? 0
+    at(end1 + 0.01, clock, driver)
+    engine.handleProgress(progress(end1 + 0.5))
     expect(engine.getSpeed()).toBe(60)
   })
 })
@@ -325,6 +418,16 @@ describe('metronome', () => {
     timed.engine.startPlay()
     run(0, 5, timed.clock, timed.driver)
     expect(timed.clock.clicks.length).toBeGreaterThan(0)
+    // Listen keeps a steady clock, so its clicks and light run, even when Wait mode is selected
+    const listen = setup(songOf(ONE_BEAT_NOTES), 'wait')
+    const lamp = document.createElement('span')
+    listen.engine.setBeatLamp(lamp)
+    listen.engine.setMetronome('click')
+    const lampSet = vi.spyOn(lamp, 'setAttribute')
+    expect(listen.engine.startDemo()).toBeNull()
+    run(0, 3, listen.clock, listen.driver)
+    expect(listen.clock.clicks.length).toBeGreaterThan(0)
+    expect(lampSet.mock.calls.some((c) => c[0] === 'data-on' && c[1] === 'true')).toBe(true)
   })
 
   it('does not repeat a pulse', () => {
@@ -418,5 +521,29 @@ describe('metronome', () => {
     sped.engine.setSpeed(90)
     at(0.54, sped.clock, sped.driver)
     expect(sendLamp.getAttribute('data-on')).toBe('true')
+    // Stop, Abort and the end of a run each clear the light before another frame
+    for (const ending of ['stop', 'abort', 'end'] as const) {
+      const run1 = setup(songOf(ONE_BEAT_NOTES))
+      const light = document.createElement('span')
+      run1.engine.setBeatLamp(light)
+      run1.engine.setMetronome('visual')
+      run1.engine.startPlay()
+      run(0, 0.53, run1.clock, run1.driver)
+      expect(light.getAttribute('data-on'), ending).toBe('true')
+      if (ending === 'stop') run1.engine.stopPlay()
+      if (ending === 'abort') run1.engine.abortRun('Stopped')
+      if (ending === 'end') at(30, run1.clock, run1.driver)
+      expect(light.getAttribute('data-on'), ending).toBe('false')
+    }
+    // replacing the lamp turns the old one off straight away
+    const old = setup(songOf(ONE_BEAT_NOTES))
+    const first = document.createElement('span')
+    old.engine.setBeatLamp(first)
+    old.engine.setMetronome('visual')
+    old.engine.startPlay()
+    run(0, 0.53, old.clock, old.driver)
+    expect(first.getAttribute('data-on')).toBe('true')
+    old.engine.setBeatLamp(document.createElement('span'))
+    expect(first.getAttribute('data-on')).toBe('false')
   })
 })

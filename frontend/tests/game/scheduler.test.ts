@@ -20,6 +20,7 @@ describe('NoteScheduler', () => {
     const { plays, scheduler, clock } = setup([
       { m: 60, s: 0, d: 1 },
       { m: 62, s: 0.4, d: 0.5 },
+      { m: 66, s: 0.6, d: 0.1 }, // shorter than the minimum, well before endBeat
       { m: 64, s: 1.5, d: 2 }, // runs past endBeat 2
       { m: 65, s: 2, d: 1 }, // starts at endBeat
       { m: 67, s: 3, d: 1 },
@@ -30,12 +31,14 @@ describe('NoteScheduler', () => {
     scheduler.tick(1.5, clock, 2)
     scheduler.tick(3, clock, 2)
 
-    expect(plays.map((p) => p[0])).toEqual([60, 62, 64])
+    expect(plays.map((p) => p[0])).toEqual([60, 62, 66, 64])
     expect(plays[0]).toEqual([60, 0, 0.5])
     expect(plays[1]?.[2]).toBeCloseTo(0.25)
+    // a note shorter than 0.12 s is lengthened to 0.12 s
+    expect(plays[2]?.[2]).toBeCloseTo(0.12)
     // the late note starts at now and its length stops at endBeat (time 1)
-    expect(plays[2]?.[1]).toBeCloseTo(0.9)
-    expect(plays[2]![1] + plays[2]![2]).toBeCloseTo(clock.timeOf(2))
+    expect(plays[3]?.[1]).toBeCloseTo(0.9)
+    expect(plays[3]![1] + plays[3]![2]).toBeCloseTo(clock.timeOf(2))
   })
 
   it('keeps going without rescanning', () => {
