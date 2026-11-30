@@ -36,6 +36,23 @@ function noopContext(): CanvasRenderingContext2D {
   }) as unknown as CanvasRenderingContext2D
 }
 
+/** A 2D context that records every call as [name, ...args]. */
+function recordingContext(calls: unknown[][]): CanvasRenderingContext2D {
+  const store: Record<PropertyKey, unknown> = {}
+  return new Proxy(store, {
+    get: (target, key) =>
+      key in target
+        ? target[key]
+        : (...args: unknown[]) => {
+            calls.push([String(key), ...args])
+          },
+    set: (target, key, value: unknown) => {
+      target[key] = value
+      return true
+    },
+  }) as unknown as CanvasRenderingContext2D
+}
+
 function canvasWithContext(): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   vi.spyOn(canvas, 'getContext').mockReturnValue(noopContext())
@@ -126,5 +143,23 @@ describe('engine per-frame work', () => {
     // Mounting again must not start a second animation loop.
     expect(requests()).toBe(requestsBefore)
     expect(driver.hasPendingFrame).toBe(true)
+
+    // Unmounting forgets the notes and measures; the next mount must draw them again.
+    const fallingCalls: unknown[][] = []
+    const staffCalls: unknown[][] = []
+    const fallingNew = document.createElement('canvas')
+    const staffNew = document.createElement('canvas')
+    vi.spyOn(fallingNew, 'getContext').mockReturnValue(recordingContext(fallingCalls))
+    vi.spyOn(staffNew, 'getContext').mockReturnValue(recordingContext(staffCalls))
+    engine.unmount()
+    engine.mount(keyboard, fallingNew, staffNew, 800, 180)
+    driver.step(16)
+
+    expect(engine.getStatus().playRunning).toBe(true)
+    expect(fallingCalls.some((c) => c[0] === 'roundRect')).toBe(true)
+    // The barline at bar 4 (beat 4): the staff places it at NOW_X + (4 - 0.4 - t) * 90.
+    const beat = (engine as unknown as { t: number }).t
+    const barX = 110 + (4 - 0.4 - beat) * 90
+    expect(staffCalls.some((c) => c[0] === 'moveTo' && Math.abs((c[1] as number) - barX) < 1e-6)).toBe(true)
   })
 })
