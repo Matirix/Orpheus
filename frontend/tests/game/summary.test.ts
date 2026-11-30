@@ -188,5 +188,50 @@ describe('summarizeRun', () => {
     expect(summary.weakBars.map((b) => b.index)).toEqual([1, 2, 5])
     // Bar 5 is still listed in every bar, with its two extras.
     expect(summary.bars.find((b) => b.index === 4)).toMatchObject({ total: 3, correct: 3, extra: 2 })
+
+    const weak = (list: VerdictEntry[]) =>
+      summarizeRun(runOf(list), song).weakBars.map((b) => b.index)
+    const hits = (...beats: number[]) => beats.map((b) => entry('hit', b, 0))
+    const misses = (...beats: number[]) => beats.map((b) => entry('missed', b))
+    const extras = (...beats: number[]) => beats.map((b) => entry('extra', b))
+
+    // Unknown notes count neither way: index 0 stays 3 of 3 and index 1 stays 3 of 4.
+    // Index 2 has one extra and one unsure sound, so it does not have two extras.
+    expect(
+      weak([
+        ...hits(0, 1, 2),
+        entry('unknown', 3),
+        ...hits(4, 5, 6),
+        ...misses(7),
+        entry('unknown', 7.5),
+        ...hits(8, 9, 10, 11),
+        ...extras(11.5),
+        entry('unsure', 11.75),
+      ])
+    ).toEqual([1])
+
+    // Exactly 0.8 is not weak. 0.75 is.
+    expect(weak([...hits(0, 1, 2, 3), ...misses(3.5), ...hits(4, 5, 6), ...misses(7)])).toEqual([1])
+
+    // All three ratios are 0.5. Misses plus extras are 1, 2 and 2, so the last two go by index.
+    expect(
+      weak([
+        ...hits(0),
+        ...misses(1),
+        ...hits(4),
+        ...misses(5),
+        ...extras(6),
+        ...hits(8, 9),
+        ...misses(10, 11),
+      ])
+    ).toEqual([1, 2, 0])
+
+    // The sum decides: one miss and two extras come before two misses.
+    expect(
+      weak([...hits(0, 1), ...misses(2, 3), ...hits(4), ...misses(5), ...extras(6, 7)])
+    ).toEqual([1, 0])
+
+    // Two extras make a bar with no judged notes weak, but its ratio is 1, so it comes last.
+    expect(weak([...extras(0, 1), ...hits(4), ...misses(5)])).toEqual([1, 0])
   })
 })
