@@ -169,4 +169,4 @@ npm run test:replay   # replays labelled piano audio through the real detector (
 ## Licences
 
 - The piano sounds are the Salamander Grand Piano samples by Alexander Holm, licensed under CC BY 3.0. See [the licence](frontend/public/samples/salamander/LICENSE.md).
-- The Basic Pitch model files in `frontend/public/model/` are from Spotify's Basic Pitch, Apache License 2.0. See [third-party model licence](NOTES.md#third-party-model-licence).
+- The Basic Pitch model files in `frontend/public/model/` are from Spotify's Basic Pitch, Apache License 2.0. The licence is in [frontend/public/model/LICENSE](frontend/public/model/LICENSE), and the [third-party model licence](NOTES.md#third-party-model-licence) section describes it.

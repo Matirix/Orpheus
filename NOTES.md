@@ -344,13 +344,21 @@ this section was written, so any accepted changes must be added from those repor
 ## Third-party model licence
 
 The Basic Pitch model files in `frontend/public/model/` (`model.json` and
-`group1-shard1of1.bin`) come from the npm package `@spotify/basic-pitch`:
+`group1-shard1of1.bin`) are Spotify Basic Pitch, version **1.0.1**, from the npm package
+`@spotify/basic-pitch`. The package is no longer a dependency: the model files are the
+only part the app uses, and the app never imports the package.
 
-- Model: Spotify Basic Pitch, package `@spotify/basic-pitch`, version **1.0.1**
-- Licence: **Apache License 2.0** (the full text is `Apache License, Version 2.0`; see `package.json` and the package `LICENSE`)
+- Model: Spotify Basic Pitch, version **1.0.1**
+- Licence: **Apache License 2.0**. The full text is in
+  [frontend/public/model/LICENSE](frontend/public/model/LICENSE), copied unchanged from the
+  package's `LICENSE` file.
 - Source: <https://github.com/spotify/basic-pitch-ts>
-- Notice file: the package has none.
+- Notice file: the package had none, so none is copied.
 
-The full Apache-2.0 text is in the package's `LICENSE` file. It must stay with the model
-files after the package is removed from `package.json`. Where that text is kept is still to
-be decided (see the spec 18 decision for `frontend/public/model/LICENSE`).
+The licence file must stay in `frontend/public/model/` as long as the model files are
+distributed.
+
+## Known issues
+
+- Legato scale at 1000 ms model passes gives 4 false notes against a limit of 3; to be fixed in the detector.
+  The replay test records this as a known issue; see `frontend/replay/README.md`.
