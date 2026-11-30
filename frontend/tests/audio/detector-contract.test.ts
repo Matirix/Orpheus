@@ -1,9 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BasicPitchDetector } from '../../src/audio/basic-pitch-detector'
 
-// The listener tests never load the model, so the library is replaced.
-vi.mock('@spotify/basic-pitch', () => ({ BasicPitch: class {} }))
-
 /** The capture loop's dispatcher, reached directly: no microphone or model. */
 interface Dispatch {
   sendNotes(sounding: Set<number>): void
