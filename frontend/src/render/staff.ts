@@ -1,6 +1,7 @@
 import { CANVAS, NOTE_COLORS, firstIndex } from './layout'
 import { prepareCanvas } from './canvas'
 import type { CanvasSurface } from './canvas'
+import { SoundingIndex } from './sounding'
 
 export interface StaffNote {
   m: number
@@ -52,8 +53,8 @@ function colorFor(state: number): string {
 export class StaffRenderer {
   private surface: CanvasSurface | null = null
   private notes: readonly StaffNote[] = []
-  /** Note starts, for the same sorted search the falling well uses. */
-  private starts: number[] = []
+  /** Finds the notes sounding in the window, as the falling well does. */
+  private sounding = new SoundingIndex()
   /** Start beats of the song's measures, ascending. */
   private bars: number[] = []
 
@@ -64,14 +65,14 @@ export class StaffRenderer {
   unmount(): void {
     this.surface = null
     this.notes = []
-    this.starts = []
+    this.sounding.build([])
     this.bars = []
   }
 
   /** Notes sorted by start. Note states may change later without another call. */
   setNotes(notes: readonly StaffNote[]): void {
     this.notes = notes
-    this.starts = notes.map((n) => n.s)
+    this.sounding.build(notes)
   }
 
   setMeasures(measures: readonly { readonly startBeat: number }[]): void {
@@ -131,14 +132,15 @@ export class StaffRenderer {
       g.lineTo(x, STAFF.bass.bot)
       g.stroke()
     }
-    // Only a note's head is drawn, so a note that starts left of the window is never drawn.
-    const noteFrom = firstIndex(this.starts, t + (60 - NOW_X) / PIXELS_PER_BEAT, true)
-    const noteTo = firstIndex(this.starts, t + (SW + 20 - NOW_X) / PIXELS_PER_BEAT, true)
-    for (let i = noteFrom; i < noteTo; i++) {
+    // A note that started left of the window is drawn while it still sounds there; the clip hides its head.
+    const sounding = this.sounding.visible(
+      t + (CLIP_X - NOW_X) / PIXELS_PER_BEAT,
+      t + (SW + 20 - NOW_X) / PIXELS_PER_BEAT
+    )
+    for (const i of sounding) {
       const n = this.notes[i]
       if (!n) continue
-      const x = NOW_X + (n.s - t) * PIXELS_PER_BEAT
-      if (x > 60 && x < SW + 20) this.drawNote(g, n, x)
+      this.drawNote(g, n, NOW_X + (n.s - t) * PIXELS_PER_BEAT)
     }
     g.restore()
   }

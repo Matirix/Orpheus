@@ -270,6 +270,22 @@ describe('StaffRenderer', () => {
     expect(glyphs).toContain('\u{1D122}')
   })
 
+  it('draws a note that started before the window while it still sounds there', () => {
+    // The staff's window starts at beat t - 0.356 (clip edge at x = 78, NOW_X = 110, 90 px a beat).
+    const t = 10
+    const edge = t + (78 - 110) / 90
+    renderer.setNotes([{ m: 60, s: edge - 2, d: 4, state: 0 }])
+    calls.ellipse!.length = 0
+    renderer.draw(t)
+    expect(calls.ellipse!).toHaveLength(1)
+
+    // A quarter note that ended before the window is not drawn.
+    renderer.setNotes([{ m: 60, s: edge - 2, d: 1, state: 0 }])
+    calls.ellipse!.length = 0
+    renderer.draw(t)
+    expect(calls.ellipse!).toHaveLength(0)
+  })
+
   it('draws one note head per visible note', () => {
     calls.ellipse!.length = 0
     renderer.setNotes([{ m: 60, s: 0, d: 1, state: 0 }])
