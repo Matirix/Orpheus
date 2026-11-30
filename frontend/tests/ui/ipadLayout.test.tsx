@@ -7,12 +7,29 @@ import { songServer, stubFetch } from '../helpers/songServer'
 import { library } from '../../src/songs/library'
 
 // The detector and the sound are replaced: these tests look at the layout and at the wake lock.
-const detector = vi.hoisted(() => ({ startError: null as Error | null }))
+const detector = vi.hoisted(() => ({ startError: null as Error | null, hang: false }))
+const micSetup = vi.hoisted(() => ({ running: [] as boolean[], mounts: 0, unmounts: 0 }))
+vi.mock('../../src/ui/panels/MicSetupPanel', async () => {
+  const { useEffect } = await import('react')
+  return {
+    MicSetupPanel: (props: { running: boolean }) => {
+      micSetup.running.push(props.running)
+      useEffect(() => {
+        micSetup.mounts++
+        return () => {
+          micSetup.unmounts++
+        }
+      }, [])
+      return null
+    },
+  }
+})
 vi.mock('../../src/audio/basic-pitch-detector', () => ({
   BasicPitchDetector: class {
     preload = async () => {}
     start = async () => {
       if (detector.startError) throw detector.startError
+      if (detector.hang) await new Promise(() => {})
     }
     stop = () => {}
     dispose = () => {}
@@ -70,6 +87,10 @@ function stubAudio(): void {
 
 beforeEach(() => {
   detector.startError = null
+  detector.hang = false
+  micSetup.running = []
+  micSetup.mounts = 0
+  micSetup.unmounts = 0
   window.localStorage.clear()
   HTMLCanvasElement.prototype.getContext = vi.fn(
     () => null
@@ -137,6 +158,15 @@ describe('iPad layout', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(sentinel.release).toHaveBeenCalled())
+  })
+
+  it('tells microphone setup when Play is starting', async () => {
+    stubAudio()
+    // The microphone never opens, so Play stays in its start-up.
+    detector.hang = true
+    render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(micSetup.running.at(-1)).toBe(true))
   })
 
   it('keeps the page usable when Wake Lock fails', async () => {

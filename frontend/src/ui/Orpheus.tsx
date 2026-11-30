@@ -1334,7 +1334,8 @@ export function Orpheus() {
           getDetector={getDetector}
           song={loaded?.song ?? null}
           songId={songId}
-          running={status.playRunning}
+          // A Play that is waiting for the microphone counts as running, so setup cannot cancel it.
+          running={status.playRunning || busy === REQUESTING_MIC}
           reloadSong={reloadSong}
           practiseRange={practiseRange}
         />
