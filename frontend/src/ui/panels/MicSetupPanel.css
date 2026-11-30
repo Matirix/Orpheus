@@ -1,0 +1,158 @@
+/* Microphone setup: an inline section under the controls. Every control is at least
+   44px for touch, and the layout wraps so nothing overflows at 768px. */
+
+.mic {
+  margin: 0;
+  padding: 11px var(--gutter);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  color: var(--ivory);
+}
+
+.mic p {
+  margin: 6px 0;
+  line-height: 1.5;
+}
+
+.mic__title {
+  margin: 0 0 4px;
+  font: inherit;
+  font-weight: 600;
+}
+
+.mic__muted {
+  color: var(--muted);
+}
+
+.mic__heading {
+  margin: 10px 0 4px;
+  font: inherit;
+  font-weight: 600;
+}
+
+.mic__heading:focus {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+
+.mic__steps {
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--rule);
+}
+
+.mic__alert {
+  color: var(--felt);
+}
+
+.mic__warn {
+  color: var(--brass);
+}
+
+.mic__meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.mic__bar {
+  flex: 1 1 180px;
+  height: 8px;
+  background: var(--ink);
+  border: 1px solid var(--rule);
+  overflow: hidden;
+}
+
+.mic__bar > span {
+  display: block;
+  height: 100%;
+  background: var(--brass);
+}
+
+.mic__flash {
+  font-family: var(--display);
+  font-size: 28px;
+  min-height: 36px;
+  margin: 4px 0;
+}
+
+.mic__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.mic__button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  font: inherit;
+  color: var(--ivory);
+  background: var(--ink);
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mic__button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mic__button--primary {
+  border-color: var(--brass);
+}
+
+.mic__button--danger {
+  border-color: var(--felt);
+}
+
+.mic__details {
+  margin-top: 10px;
+}
+
+.mic__details > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.mic__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.mic__range {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mic__range input {
+  flex: 1 1 auto;
+  min-height: 44px;
+}
+
+.mic__field select {
+  min-height: 44px;
+  max-width: 220px;
+  font: inherit;
+  color: var(--ivory);
+  background: var(--ink);
+  border: 1px solid var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mic * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
