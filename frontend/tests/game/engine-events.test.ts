@@ -3,8 +3,8 @@ import { GameEngine, type GameNote, type RunLog } from '../../src/game/engine'
 import type { DetectionProgress, NoteOnEvent } from '../../src/audio/events'
 import type { Diagnostics } from '../../src/audio/detector'
 import { EMPTY_DIAGNOSTICS } from '../../src/audio/detector'
-import { testSong } from '../helpers/song'
 import { FakeClock, makeDriver } from './fakes'
+import { twoFourSong as testSong } from './fakes'
 
 type Notes = { midi: number; startBeat: number; beats: number }[]
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { GameEngine, buildGameNotes } from '../../src/game/engine'
-import { testSong } from '../helpers/song'
 import { DeadClock, FakeClock, makeDriver } from './fakes'
+import { twoFourSong as testSong } from './fakes'
 
 const SONG = testSong([
   { midi: 60, startBeat: 0, beats: 1 },

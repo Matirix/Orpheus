@@ -1,4 +1,20 @@
 import type { AudioClock } from '../../src/playback/clock'
+import { createSong } from '../../src/songs/model'
+import type { Song } from '../../src/songs/types'
+
+/** One part named "Melody", from MIDI, in 2/4: a one-bar count-in is the two beats the timing tests assume. */
+export function twoFourSong(
+  notes: { midi: number; startBeat: number; beats: number }[],
+  bpm = 120
+): Song {
+  return createSong({
+    source: 'midi',
+    bpm,
+    bpmTrusted: true,
+    meters: [{ beat: 0, numerator: 2, denominator: 4 }],
+    parts: [{ name: 'Melody', notes }],
+  })
+}
 
 export interface PlayedNote {
   freq: number

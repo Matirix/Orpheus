@@ -101,7 +101,7 @@ describe('metronome', () => {
   })
 
   it('does not accumulate beat drift', () => {
-    // 4/4 explicitly: the shared test song is 2/4
+    // 4/4 explicitly
     const song = createSong({
       source: 'midi',
       bpm: 120,
