@@ -122,6 +122,33 @@ describe('ToneAudioClock', () => {
     expect(gain?.disconnect).toHaveBeenCalledTimes(1)
   })
 
+  it('replaces voices safely', () => {
+    const clock = new ToneAudioClock()
+    const old = {
+      triggerAttackRelease: vi.fn(),
+      releaseAll: vi.fn(() => {
+        throw new Error('already gone')
+      }),
+      dispose: vi.fn(),
+    }
+    const next = { triggerAttackRelease: vi.fn(), releaseAll: vi.fn() }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    clock.setVoice(old)
+    clock.setVoice(old) // the same voice again does nothing
+    expect(old.dispose).not.toHaveBeenCalled()
+
+    clock.setVoice(next)
+    expect(old.releaseAll).toHaveBeenCalledTimes(1)
+    expect(old.dispose).toHaveBeenCalledTimes(1) // disposed once, even though releaseAll failed
+    expect(warn).toHaveBeenCalled()
+    expect(next.releaseAll).not.toHaveBeenCalled()
+
+    clock.triggerAttackRelease(60, 1)
+    expect(next.triggerAttackRelease).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
   it('plays a past click now, not in the past', () => {
     const clock = new ToneAudioClock()
     const ctx = contextOf(clock)

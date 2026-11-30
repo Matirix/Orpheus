@@ -74,20 +74,27 @@ export class TimedJudge implements Judge {
       return [{ verdict, midi: event.midi, beat, noteId: null, offsetMs: null, lap: this.lap }]
     }
     const offset = event.time - best.expectedTime
-    this.settle(best, 1)
-    this.recent.push({ midi: best.midi, time: event.time })
     const verdict =
       offset < -ON_TIME_S - 1e-9 ? 'early' : offset > ON_TIME_S + 1e-9 ? 'late' : 'hit'
-    return [
-      {
+    // A piano has one key per pitch: copies that start together (both hands, two parts) are one target.
+    const copies = this.notes.filter(
+      (n) =>
+        n.state === 0 &&
+        n.midi === best.midi &&
+        Math.abs(n.expectedTime - best.expectedTime) <= ON_TIME_S + 1e-9
+    )
+    this.recent.push({ midi: best.midi, time: event.time })
+    return copies.map((n) => {
+      this.settle(n, 1)
+      return {
         verdict,
-        midi: best.midi,
-        beat: best.startBeat,
-        noteId: best.id,
+        midi: n.midi,
+        beat: n.startBeat,
+        noteId: n.id,
         offsetMs: Math.round(offset * 1000) || 0,
         lap: this.lap,
-      },
-    ]
+      }
+    })
   }
 
   advance(finalizedUntil: number): VerdictEntry[] {

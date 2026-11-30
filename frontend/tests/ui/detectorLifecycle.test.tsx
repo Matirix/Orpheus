@@ -379,11 +379,12 @@ describe('detector lifecycle in the view', () => {
     d.emitLevel()
     expect(setDiagnostics).toHaveBeenCalledTimes(1)
 
-    // a live run sends its expected pitches to the detector: the song's first note is near 1.7 s
+    // a live run sends its expected pitches to the detector: the song's first note, after its
+    // four-beat count-in at 70 BPM, is near 3.4 s
     await startPlay()
     expect(d.startedWith).toBe(env.contexts[0])
     expect(env.contexts).toHaveLength(1)
-    env.contexts[0]!.currentTime = 1.5
+    env.contexts[0]!.currentTime = 3.2
     await waitFor(() => expect(d.expectedCalls.length).toBeGreaterThan(1))
   })
 

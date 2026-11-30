@@ -6,6 +6,8 @@ export interface PianoVoice {
     velocity?: number
   ): unknown
   releaseAll(time?: number): unknown
+  /** Frees the sampler or synth. Called once, when the voice is replaced. */
+  dispose?(): unknown
 }
 
 /** The one audio clock: a native AudioContext, with Tone attached to it. */
@@ -85,7 +87,20 @@ export class ToneAudioClock implements AudioClock {
   }
 
   setVoice(voice: PianoVoice): void {
+    const old = this.voice
+    if (old === voice) return
     this.voice = voice
+    if (!old) return
+    try {
+      old.releaseAll()
+    } catch (err) {
+      console.warn('Could not stop the previous sound', err)
+    }
+    try {
+      old.dispose?.()
+    } catch (err) {
+      console.warn('Could not free the previous sound', err)
+    }
   }
 
   hasVoice(): boolean {

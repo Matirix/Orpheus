@@ -94,8 +94,10 @@ export function songServer() {
 /** Stubs fetch with a chain of handlers; the first non-null answer wins. */
 export function stubFetch(...handlers: Array<(input: RequestInfo | URL, init?: RequestInit) => Response | null>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // A jsdom Blob reads back as "[object Blob]" through Response, so handlers get its bytes.
+    const seen = init?.body instanceof Blob ? { ...init, body: await init.body.arrayBuffer() } : init
     for (const handler of handlers) {
-      const response = handler(input, init)
+      const response = handler(input, seen)
       if (response) return response
     }
     return json({ detail: `unexpected request: ${String(input)}` }, 500)

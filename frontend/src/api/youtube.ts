@@ -1,9 +1,10 @@
 /**
- * Client for the backend's YouTube -> MIDI pipeline.
+ * Client for the backend's YouTube import pipeline.
  *
- * The server runs the conversion as a job: one POST creates it, GET reports
- * where it got to, and the finished MIDI is a third request. See
- * backend/app/jobs.py for the other half.
+ * The server runs the conversion as a job: one POST creates it, and GET
+ * reports where it got to. A finished job's id is also its song folder id, so
+ * the song is then loaded from the library. See backend/app/jobs.py for the
+ * other half.
  */
 
 import { apiBase, bodyOf, serverMessage, sleep, unreachable } from './client'
@@ -14,8 +15,8 @@ export interface JobStatus {
   title: string | null
 }
 
-export interface Conversion {
-  midi: ArrayBuffer
+export interface ImportedSong {
+  id: string
   title: string
 }
 
@@ -62,32 +63,20 @@ export async function getJob(id: string): Promise<JobStatus> {
   }
 }
 
-export async function getMidi(id: string): Promise<ArrayBuffer> {
-  const res = await fetch(`${apiBase()}/api/jobs/${encodeURIComponent(id)}/midi`)
-  if (!res.ok) {
-    throw new Error(
-      res.status === 409
-        ? 'The job finished but the MIDI was not ready.'
-        : `Could not download the MIDI (${res.status}).`
-    )
-  }
-  return res.arrayBuffer()
-}
-
 /**
- * Polls a job to completion and hands back its MIDI, reporting the server's
- * own progress messages as it goes. The first poll happens immediately: a job
- * that has already failed should not take two seconds to say so.
+ * Polls a job to completion, reporting the server's own progress messages as
+ * it goes. The first poll happens immediately: a job that has already failed
+ * should not take two seconds to say so.
  *
- * Shared with audio uploads — same status vocabulary, same MIDI on the way
- * back. `pollMs` exists so tests do not have to wait out a real poll interval.
+ * Shared with audio uploads — same status vocabulary. `pollMs` exists so
+ * tests do not have to wait out a real poll interval.
  */
-export async function waitForJobMidi(
+export async function waitForJob(
   id: string,
   onProgress: (message: string) => void,
   pollMs: number = POLL_MS,
   fallbackTitle: string = 'YouTube song'
-): Promise<Conversion> {
+): Promise<ImportedSong> {
   onProgress('Queued')
   for (let polls = 0; ; polls++) {
     if (polls >= MAX_POLLS) {
@@ -99,17 +88,17 @@ export async function waitForJobMidi(
       throw new Error(job.message || 'Conversion failed.')
     }
     if (job.status === 'done') {
-      return { midi: await getMidi(id), title: job.title ?? fallbackTitle }
+      return { id, title: job.title ?? fallbackTitle }
     }
     await sleep(pollMs)
   }
 }
 
-export async function convertYouTubeToMidi(
+export async function importYouTube(
   url: string,
   onProgress: (message: string) => void,
-  pollMs: number = POLL_MS
-): Promise<Conversion> {
+  pollMs?: number
+): Promise<ImportedSong> {
   const id = await startJob(url)
-  return waitForJobMidi(id, onProgress, pollMs)
+  return waitForJob(id, onProgress, pollMs)
 }

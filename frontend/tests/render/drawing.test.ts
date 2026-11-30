@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { FallingRenderer } from '../../src/render/falling'
 import { StaffRenderer } from '../../src/render/staff'
-import { PIXELS_PER_BEAT } from '../../src/render/layout'
+import { CANVAS, noteName, PIXELS_PER_BEAT } from '../../src/render/layout'
 import type { KeyGeom } from '../../src/render/keyboard'
 
 /** Minimal recording 2D context so we can assert on real draw calls. */
@@ -123,6 +123,59 @@ describe('FallingRenderer', () => {
     calls.fillText!.length = 0
     renderer.draw([], 1, GEOM, true)
     expect(calls.fillText!.map((c) => c[0])).not.toContain('Get ready...')
+  })
+
+  it('styles practice notes without changing others', () => {
+    // record the state each paint call sees, since the mock only counts calls
+    const ctx = mock.ctx as unknown as Record<string, unknown>
+    type Paint = {
+      op: string
+      alpha: unknown
+      style: unknown
+      width: unknown
+      text?: unknown
+    }
+    const trace: Paint[] = []
+    for (const op of ['roundRect', 'stroke', 'fillText']) {
+      const base = ctx[op] as (...args: unknown[]) => void
+      ctx[op] = (...args: unknown[]) => {
+        trace.push({
+          op,
+          alpha: ctx.globalAlpha,
+          style: ctx.strokeStyle,
+          width: ctx.lineWidth,
+          text: args[0],
+        })
+        base(...args)
+      }
+    }
+    renderer.draw(
+      [
+        { m: 60, s: 1, d: 1, state: 0, scored: false },
+        { m: 60, s: 2, d: 1, state: 0, provisional: true },
+        { m: 60, s: 3, d: 1, state: 0 },
+      ],
+      0,
+      GEOM,
+      false
+    )
+    const rects = trace.filter((e) => e.op === 'roundRect')
+    expect(rects.map((e) => e.alpha)).toEqual([0.3, 1, 1])
+
+    const outlines = trace.filter((e) => e.op === 'stroke' && e.width === 2)
+    expect(outlines).toHaveLength(1)
+    expect(outlines[0]!.style).toBe(CANVAS.wellInk)
+    const outlineAt = trace.indexOf(outlines[0]!)
+    expect(outlineAt).toBeGreaterThan(trace.indexOf(rects[1]!))
+    expect(outlineAt).toBeLessThan(trace.indexOf(rects[2]!))
+
+    // the unscored note has no label; the other two keep theirs at full alpha
+    const labels = trace.filter(
+      (e) => e.op === 'fillText' && e.text === noteName(60)
+    )
+    expect(labels).toHaveLength(2)
+    expect(labels.every((e) => e.alpha === 1)).toBe(true)
+    expect(trace.indexOf(labels[0]!)).toBeGreaterThan(trace.indexOf(rects[1]!))
   })
 })
 

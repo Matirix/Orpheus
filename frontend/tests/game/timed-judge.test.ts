@@ -122,3 +122,62 @@ describe('TimedJudge window edges', () => {
     }
   })
 })
+
+describe('TimedJudge copies of one key', () => {
+  it('judges both hands playing the same key with one strike', () => {
+    const judge = new TimedJudge(
+      [
+        { id: 'right', midi: 60, startBeat: 0, expectedTime: 1 },
+        { id: 'left', midi: 60, startBeat: 0, expectedTime: 1 },
+      ],
+      0
+    )
+    const entries = judge.onEvent({ midi: 60, time: 1.02, confidence: 0.9, source: 'mic', provisional: false }, 0)
+    expect(entries.map((e) => [e.noteId, e.verdict, e.offsetMs]).sort()).toEqual([
+      ['left', 'hit', 20],
+      ['right', 'hit', 20],
+    ])
+    expect(judge.advance(5)).toEqual([])
+    expect(judge.done).toBe(true)
+  })
+
+  it('does not merge copies that start apart', () => {
+    const judge = new TimedJudge(
+      [
+        { id: 'a', midi: 60, startBeat: 0, expectedTime: 1 },
+        { id: 'b', midi: 60, startBeat: 2, expectedTime: 2 },
+      ],
+      0
+    )
+    expect(judge.onEvent({ midi: 60, time: 1, confidence: 0.9, source: 'mic', provisional: false }, 0)).toHaveLength(1)
+    expect(judge.done).toBe(false)
+  })
+})
+
+describe('TimedJudge copy window', () => {
+  it('merges copies only within 0.1 s', () => {
+    // copies 0.08 s apart are one target: one strike judges both, with the same verdict and offset
+    const near = new TimedJudge(
+      [
+        { id: 'a', midi: 60, startBeat: 0, expectedTime: 1 },
+        { id: 'b', midi: 60, startBeat: 0, expectedTime: 1.08 },
+      ],
+      0
+    )
+    const hits = near.onEvent(event(60, 1.04), 0)
+    expect(hits.map((e) => [e.noteId, e.verdict, e.offsetMs])).toEqual([
+      ['a', 'hit', 40],
+      ['b', 'hit', 40],
+    ])
+    // copies 0.12 s apart are two targets: one strike judges only the nearer one
+    const far = new TimedJudge(
+      [
+        { id: 'c', midi: 60, startBeat: 0, expectedTime: 1 },
+        { id: 'd', midi: 60, startBeat: 0, expectedTime: 1.12 },
+      ],
+      0
+    )
+    expect(far.onEvent(event(60, 1.0), 0)).toHaveLength(1)
+    expect(far.done).toBe(false)
+  })
+})

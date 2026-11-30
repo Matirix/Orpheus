@@ -1,26 +1,76 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AUDIO_RE, transcribeAudio } from '../api/audio'
-import { convertYouTubeToMidi } from '../api/youtube'
+import { importYouTube, type ImportedSong } from '../api/youtube'
 import { GameEngine, type EngineStatus } from '../game/engine'
-import { ToneAudioClock } from '../playback/clock'
+import { ToneAudioClock, type PianoVoice } from '../playback/clock'
 import { loadVoice } from '../playback/sampler'
 import { EMPTY_DIAGNOSTICS, type NoteDetector } from '../audio/detector'
 import { BUILTIN_SONGS } from '../songs/builtin'
-import { library, songName } from '../songs/library'
+import { library, type LibraryEntry } from '../songs/library'
 import { parseMidi } from '../songs/midi'
-import { parseMusicXML } from '../songs/musicxml'
+import { decodeMusicXML, parseMusicXML } from '../songs/musicxml'
 import type { Song } from '../songs/types'
 import type { Mode } from '../game/modes'
+import { practiceOptions, type OtherNotes } from '../game/practice'
 import { MIN_FALLING_HEIGHT } from '../render/layout'
 import { ResultsPanel } from './panels/ResultsPanel'
 import { MicSetupPanel } from './panels/MicSetupPanel'
 import { RhythmPanel } from './panels/RhythmPanel'
+import { PracticeControls } from './controls/PracticeControls'
+import { LoopControls } from './controls/LoopControls'
+import { TempoControls } from './controls/TempoControls'
+import type { MetronomeMode } from '../game/metronome'
+import { DEFAULT_RAMP, isValidLoop, rangeFromMeasures } from '../game/loop'
 import './Orpheus.css'
 
-/** The clock and the engine must be the same instance pair. */
-function createEnginePair(): { clock: ToneAudioClock; engine: GameEngine } {
+const BUILTIN_PREFIX = 'builtin:'
+const REQUESTING_MIC = 'Requesting microphone access...'
+
+/** A song the app has loaded: its library id and its parsed data. */
+interface LoadedSong {
+  id: string
+  song: Song
+}
+
+/** The clock and the engine must be the same instance pair. The first built-in song is set up here. */
+function createEnginePair(): {
+  clock: ToneAudioClock
+  engine: GameEngine
+  initial: LoadedSong | null
+} {
   const clock = new ToneAudioClock()
-  return { clock, engine: new GameEngine({ clock }) }
+  const engine = new GameEngine({ clock })
+  const title = Object.keys(BUILTIN_SONGS)[0]
+  const song = title === undefined ? undefined : BUILTIN_SONGS[title]
+  if (!title || !song) return { clock, engine, initial: null }
+  engine.setSong(song)
+  return { clock, engine, initial: { id: BUILTIN_PREFIX + title, song } }
+}
+
+function isBuiltin(id: string): boolean {
+  return id.startsWith(BUILTIN_PREFIX)
+}
+
+/** True for a MusicXML file by name, or by its opening text in UTF-8 or UTF-16 (from the BOM). */
+function looksLikeScore(name: string, buffer: ArrayBuffer): boolean {
+  if (/\.xml$|\.musicxml$/i.test(name)) return true
+  const head = buffer.slice(0, 4096)
+  const bytes = new Uint8Array(head)
+  const label =
+    bytes[0] === 0xff && bytes[1] === 0xfe
+      ? 'utf-16le'
+      : bytes[0] === 0xfe && bytes[1] === 0xff
+        ? 'utf-16be'
+        : 'utf-8'
+  return new TextDecoder(label).decode(head).includes('<score-partwise')
+}
+
+function disposeVoice(voice: PianoVoice): void {
+  try {
+    voice.dispose?.()
+  } catch (err) {
+    console.warn('Could not free an unused piano sound', err)
+  }
 }
 
 /**
@@ -37,7 +87,6 @@ function keyboardHeight(): number {
 
 const ALERT_RE = /unavailable|failed|denied|Could not start/i
 const noop = () => {}
-const noopAsync = async () => {}
 
 /** Detaches the engine listeners of each detector, so a disposed one stops feeding the engine. */
 const detachers = new WeakMap<NoteDetector, () => void>()
@@ -69,15 +118,14 @@ function connectDetector(detector: NoteDetector, engine: GameEngine): void {
 }
 
 export function Orpheus() {
-  const [selected, setSelected] = useState<string>(Object.keys(BUILTIN_SONGS)[0] ?? 'Ode to Joy')
-  const [customSongs, setCustomSongs] = useState<Record<string, Song>>({})
-  const [bpm, setBpm] = useState(120)
   const [mode, setMode] = useState<Mode>('timed')
   const [status, setStatus] = useState<EngineStatus>({
     demoPlaying: false,
     playRunning: false,
     scoreText: '',
     diagnostics: EMPTY_DIAGNOSTICS,
+    lap: 0,
+    speed: 100,
   })
   const [busy, setBusy] = useState('')
   // Kept apart from `busy`: a conversion or an upload transcription runs for
@@ -89,7 +137,42 @@ export function Orpheus() {
   // under StrictMode, and a ref written during render keeps the *discarded*
   // clock while the engine keeps its own — so priming the ref primed the wrong
   // clock and Listen never played.
-  const [{ clock, engine }] = useState(createEnginePair)
+  const [{ clock, engine, initial }] = useState(createEnginePair)
+
+  // The song menu lists library ids. Built-in songs are always there; saved ones come from the server.
+  const [entries, setEntries] = useState<LibraryEntry[]>(() => library.builtins())
+  const [listError, setListError] = useState('')
+  const [selectedId, setSelectedId] = useState(initial?.id ?? '')
+  const [loaded, setLoaded] = useState<LoadedSong | null>(initial)
+  const [songLoading, setSongLoading] = useState(false)
+  const [songError, setSongError] = useState('')
+  const [pendingImport, setPendingImport] = useState<ImportedSong | null>(null)
+  const [metronome, setMetronomeState] = useState<MetronomeMode>('visual')
+  // Which piano sound is in use: the samples, the synth fallback, or none yet.
+  const [voiceKind, setVoiceKind] = useState<'none' | 'piano' | 'synth'>('none')
+  const [soundLoading, setSoundLoading] = useState(false)
+  // Practise choices reset with every new song.
+  const [practiceKey, setPracticeKey] = useState('all')
+  const [otherNotes, setOtherNotesState] = useState<OtherNotes>('show')
+  const [playNotice, setPlayNotice] = useState('')
+  // The loop: measure indexes, and whether it and its speed-up are on.
+  const [loopFirst, setLoopFirst] = useState(0)
+  const [loopLast, setLoopLast] = useState(() => Math.min(3, (initial?.song.measures.length ?? 1) - 1))
+  const [loopOn, setLoopOn] = useState(false)
+  const [rampOn, setRampOn] = useState(false)
+  const [loopError, setLoopError] = useState('')
+  // A Play request that is still starting. Pressing Stop then cancels it.
+  const playPendingRef = useRef(false)
+  // Bumped on every selection. A load or import that finishes after a newer selection is ignored.
+  const selectionRef = useRef(0)
+  // Bumped on every reload. Of overlapping reloads only the newest may replace the song.
+  const reloadRef = useRef(0)
+  const selectedIdRef = useRef(selectedId)
+  // Kind of the voice now in use, so a failed retry can keep it.
+  const soundKindRef = useRef<'none' | 'piano' | 'synth'>('none')
+  // The one sound request in flight. Listen and Retry share it.
+  const voiceRef = useRef<Promise<void> | null>(null)
+  const aliveRef = useRef(false)
 
   // One detector for the whole view. Preload and Play share this promise, so the
   // model and the engine connections are made once.
@@ -105,45 +188,48 @@ export function Orpheus() {
   const controlsRef = useRef<HTMLDivElement | null>(null)
   const noticesRef = useRef<HTMLDivElement | null>(null)
 
-  const songs = useMemo(() => ({ ...BUILTIN_SONGS, ...customSongs }), [customSongs])
+  const heading = entries.find((e) => e.id === selectedId)?.name ?? ''
+  const practiceOpts = useMemo(() => (loaded ? practiceOptions(loaded.song) : []), [loaded])
 
-  const currentSong = songs[selected]
+  /** Lists the songs on the server. Only the list is fetched: a song is downloaded when it is selected. */
+  const refreshList = useCallback(async (): Promise<LibraryEntry[] | null> => {
+    try {
+      const list = await library.list()
+      setEntries(list)
+      setListError('')
+      return list
+    } catch {
+      setListError('Your saved songs could not be listed.')
+      return null
+    }
+  }, [])
 
-  /**
-   * The library lives on the server, so it is fetched once here and parsed
-   * into memory: everything in work/ reaches the menu without depending on
-   * anything stored in this browser.
-   */
+  // Migration failing must not stop the list: each step runs on its own.
   useEffect(() => {
-    let alive = true
     void (async () => {
       try {
         await library.migrate()
       } catch (err) {
         console.warn('Could not move songs off local storage', err)
       }
-      try {
-        const loaded: Record<string, Song> = {}
-        for (const name of await library.list()) {
-          const song = await library.load(name)
-          if (song) loaded[name] = song
-        }
-        // Songs saved while this was fetching win, so they are spread last.
-        if (alive) setCustomSongs((prev) => ({ ...loaded, ...prev }))
-      } catch (err) {
-        console.warn('Could not load saved songs', err)
-      }
+      await refreshList()
     })()
-    return () => {
-      alive = false
-    }
-  }, [])
+  }, [refreshList])
 
   useEffect(() => engine.subscribe(setStatus), [engine])
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
 
   /** Turns the microphone off. End the run first, so turning it off cannot mark notes missed. */
   const releaseMic = useCallback(() => {
     micRunRef.current++
+    playPendingRef.current = false
+    setBusy((b) => (b === REQUESTING_MIC ? '' : b))
     detectorRef.current?.then((d) => d.stop(), noop)
     engine.setInputActive(false)
     engine.setDetected(new Set())
@@ -194,12 +280,145 @@ export function Orpheus() {
     engine.setMode(mode)
   }, [engine, mode])
 
-  useEffect(() => {
-    if (!currentSong) return
-    engine.setSong(currentSong)
+  const lampRef = useCallback((el: HTMLElement | null) => engine.setBeatLamp(el), [engine])
+
+  const changeMetronome = useCallback(
+    (next: MetronomeMode) => {
+      setMetronomeState(next)
+      engine.setMetronome(next)
+    },
+    [engine]
+  )
+
+  const selectPractice = useCallback(
+    (key: string) => {
+      const option = practiceOpts.find((o) => o.key === key)
+      if (!option) return
+      setPracticeKey(key)
+      engine.setPractice(option.selection)
+      // With all notes there is no Other notes menu, so its choice goes back to showing.
+      if (key === 'all') {
+        setOtherNotesState('show')
+        engine.setOtherNotes('show')
+      }
+    },
+    [engine, practiceOpts]
+  )
+
+  const changeOtherNotes = useCallback(
+    (next: OtherNotes) => {
+      setOtherNotesState(next)
+      engine.setOtherNotes(next)
+    },
+    [engine]
+  )
+
+  /** Changing to Wait mode turns accompaniment off, since it needs the steady clock of Timed mode. */
+  const changeMode = useCallback(
+    (next: Mode) => {
+      setMode(next)
+      if (next === 'wait' && otherNotes === 'play') changeOtherNotes('show')
+    },
+    [changeOtherNotes, otherNotes]
+  )
+
+  /** A new song starts with its first bars (through bar 4, or the last bar) and no loop. */
+  const resetLoopFor = useCallback((song: Song) => {
+    setLoopFirst(0)
+    setLoopLast(Math.min(3, song.measures.length - 1))
+    setLoopOn(false)
+    setRampOn(false)
+    setLoopError('')
+  }, [])
+
+  /** Gives the engine the chosen bars, or none. Speed-up only with the loop. */
+  const applyLoop = useCallback(
+    (first: number, last: number, on: boolean, ramp: boolean) => {
+      if (!on) {
+        engine.setLoop(null)
+        return
+      }
+      const range = loaded ? rangeFromMeasures(loaded.song, first, last) : null
+      if (!range) return
+      try {
+        engine.setLoop(range, ramp ? DEFAULT_RAMP : null)
+        setLoopError('')
+      } catch (err) {
+        setLoopError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [engine, loaded]
+  )
+
+  /** Hands a loaded song to the engine: once per selection, never from an effect. */
+  const applySong = useCallback(
+    (id: string, song: Song) => {
+      engine.setSong(song)
+      // The engine forgets its practice choices and loop with the old score, so the controls go back too.
+      setPracticeKey('all')
+      setOtherNotesState('show')
+      resetLoopFor(song)
+      setLoaded({ id, song })
+      setSongLoading(false)
+    },
+    [engine, resetLoopFor]
+  )
+
+  /**
+   * Selects a library id. Playback and the microphone stop at once, and the
+   * song is loaded in the background. An older selection's result is dropped.
+   */
+  const selectSong = useCallback(
+    (id: string) => {
+      const seq = ++selectionRef.current
+      selectedIdRef.current = id
+      engine.stopPlay()
+      engine.stopDemo()
+      releaseMic()
+      setSelectedId(id)
+      setLoaded(null)
+      setSongError('')
+      setSongLoading(true)
+      setPracticeKey('all')
+      setOtherNotesState('show')
+      setPlayNotice('')
+      library.load(id).then(
+        (song) => {
+          if (seq !== selectionRef.current) return
+          applySong(id, song)
+        },
+        (err: unknown) => {
+          if (seq !== selectionRef.current) return
+          setSongLoading(false)
+          setSongError(err instanceof Error ? err.message : String(err))
+        }
+      )
+    },
+    [applySong, engine, releaseMic]
+  )
+
+  /**
+   * Reloads the selected server song after its score changed. Rejects on
+   * failure, and keeps the working song.
+   */
+  const reloadSong = useCallback(async () => {
+    const id = selectedIdRef.current
+    if (!id || isBuiltin(id)) return
+    const seq = selectionRef.current
+    const reload = ++reloadRef.current
+    // Only the newest reload of the selected song may replace it.
+    const current = () => seq === selectionRef.current && reload === reloadRef.current
+    library.invalidate(id)
+    const list = await library.list()
+    setEntries(list)
+    if (!current()) return
+    const song = await library.load(id)
+    if (!current()) return
+    engine.stopPlay()
+    engine.stopDemo()
     releaseMic()
-    setBpm(currentSong.bpm)
-  }, [engine, currentSong, releaseMic])
+    applySong(id, song)
+  }, [applySong, engine, releaseMic])
 
   // Load the Tone module up front so the Listen click can resume the
   // AudioContext synchronously, inside the user gesture.
@@ -236,9 +455,6 @@ export function Orpheus() {
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [engine, releaseMic])
 
-  useEffect(() => {
-    engine.setBpm(bpm)
-  }, [engine, bpm])
 
   // Size the instrument from the window, not from its own box: measuring the
   // stage's own width/height feeds the answer back into the question and the
@@ -286,6 +502,59 @@ export function Orpheus() {
     }
   }, [engine])
 
+  /**
+   * Loads the piano, or the synth when the samples fail. Only one request runs
+   * at a time: a call during a load gets that load. A working synth is kept
+   * when a retry falls back again, and the new fallback is disposed.
+   */
+  const loadSound = useCallback((): Promise<void> => {
+    if (voiceRef.current) return voiceRef.current
+    setSoundLoading(true)
+    const pending: Promise<void> = loadVoice()
+      .then(({ voice, sampled, error }) => {
+        // Unmounted while loading: nothing will ever use this voice.
+        if (!aliveRef.current) {
+          disposeVoice(voice)
+          return
+        }
+        const keepCurrent = !sampled && clock.hasVoice()
+        if (keepCurrent) {
+          disposeVoice(voice)
+        } else {
+          clock.setVoice(voice)
+          soundKindRef.current = sampled ? 'piano' : 'synth'
+        }
+        if (!sampled) console.warn('Playback is using the synth fallback:', error)
+        setVoiceKind(soundKindRef.current)
+        setSoundLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (aliveRef.current) {
+          setVoiceKind(soundKindRef.current)
+          setSoundLoading(false)
+        }
+        throw err
+      })
+      .finally(() => {
+        if (voiceRef.current === pending) voiceRef.current = null
+      })
+    voiceRef.current = pending
+    return pending
+  }, [clock])
+
+  const retrySound = useCallback(async () => {
+    try {
+      // clock.start() resumes the AudioContext before its first await, so the tap still counts.
+      await clock.start()
+      await loadSound()
+    } catch (err) {
+      setStatus((s) => ({
+        ...s,
+        scoreText: 'Audio failed: ' + (err instanceof Error ? err.message : String(err)),
+      }))
+    }
+  }, [clock, loadSound])
+
   const handleListen = useCallback(async () => {
     if (status.demoPlaying) {
       engine.stopDemo('Stopped')
@@ -311,13 +580,9 @@ export function Orpheus() {
     }
     try {
       if (run !== micRunRef.current) return
-      if (!clock.hasVoice()) {
+      if (voiceRef.current || !clock.hasVoice()) {
         setStatus((s) => ({ ...s, scoreText: 'Loading piano sounds...' }))
-        const { voice, sampled, error } = await loadVoice()
-        clock.setVoice(voice)
-        if (!sampled) {
-          console.warn('Listen is using the synth fallback:', error)
-        }
+        await loadSound()
         if (run !== micRunRef.current) {
           setStatus((s) =>
             s.scoreText === 'Loading piano sounds...' ? { ...s, scoreText: '' } : s
@@ -345,7 +610,74 @@ export function Orpheus() {
           'Audio failed: ' + (err instanceof Error ? err.message : String(err)),
       }))
     }
-  }, [clock, engine, releaseMic, status.demoPlaying])
+  }, [clock, engine, loadSound, releaseMic, status.demoPlaying])
+
+  /**
+   * Starts the microphone and then the run, from the tap. Other notes sound only
+   * when `timed` and chosen. A Stop during this start cancels it.
+   */
+  const startPlayRun = useCallback(
+    async (timed: boolean) => {
+      // Other notes sound only in Timed mode, and only when they were chosen.
+      const accompany = otherNotes === 'play' && timed
+      setPlayNotice('')
+      // Starting Play also cancels any Listen that is still loading.
+      const run = ++micRunRef.current
+      playPendingRef.current = true
+      setBusy(REQUESTING_MIC)
+      try {
+        // Resume before any await, so the tap still counts in Safari. clock.start() does the same.
+        const audio = accompany ? clock.start() : clock.resume()
+        audio.catch(noop)
+        // A failed sound is not a failed Play: the notes that are not played simply stay silent.
+        // The voice is loaded once: a later Play reuses it, and a load already running is shared.
+        const sound = accompany
+          ? audio
+              .then(() => (clock.hasVoice() && !voiceRef.current ? undefined : loadSound()))
+              .then(
+                () => true,
+                (err: unknown) => {
+                  console.warn('Other notes will not sound', err)
+                  return false
+                }
+              )
+          : Promise.resolve(true)
+        const detector = await getDetector()
+        if (run !== micRunRef.current) throw cancelledStart()
+        // start() is what prompts for the microphone. It resumes its context first.
+        const started = detector.start(clock.context())
+        await Promise.all([started, accompany ? sound : audio])
+        const soundReady = await sound
+        if (run !== micRunRef.current) throw cancelledStart()
+        playPendingRef.current = false
+        engine.setInputActive(true)
+        engine.startPlay()
+        if (accompany && !soundReady) {
+          setPlayNotice('Playing without the other notes because their sound could not be loaded.')
+        }
+      } catch (err) {
+        // A start that an older Play or Stop has overtaken must not touch the newer one.
+        if (run === micRunRef.current && !isCancelled(err)) {
+          // A failed start after the microphone opened must not leave it on.
+          releaseMic()
+          const name = err instanceof Error ? err.name : ''
+          const reason =
+            name === 'NotAllowedError' || name === 'SecurityError'
+              ? 'microphone permission was denied'
+              : err instanceof Error
+                ? err.message
+                : String(err)
+          setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
+        }
+      } finally {
+        if (run === micRunRef.current) {
+          playPendingRef.current = false
+          setBusy('')
+        }
+      }
+    },
+    [clock, engine, getDetector, loadSound, otherNotes, releaseMic]
+  )
 
   const handlePlay = useCallback(async () => {
     if (status.playRunning) {
@@ -353,53 +685,104 @@ export function Orpheus() {
       releaseMic()
       return
     }
+    // Stop while the microphone or the accompaniment is still starting: nothing starts.
+    if (playPendingRef.current) {
+      playPendingRef.current = false
+      micRunRef.current++
+      releaseMic()
+      setBusy('')
+      return
+    }
     // A song with no notes never opens the microphone; the engine says why.
-    if (!currentSong?.parts.some((p) => p.notes.length > 0)) {
+    if (!loaded?.song.parts.some((p) => p.notes.length > 0)) {
       engine.startPlay()
       return
     }
-    // Starting Play also cancels any Listen that is still loading.
-    const run = ++micRunRef.current
-    setBusy('Requesting microphone access...')
-    try {
-      // Resume before any await, so the tap still counts in Safari.
-      const resumed = clock.resume()
-      resumed.catch(noop)
-      const detector = await getDetector()
-      if (run !== micRunRef.current) throw cancelledStart()
-      // start() is what prompts for the microphone. It resumes its context first.
-      const started = detector.start(clock.context())
-      await Promise.all([started, resumed])
-      if (run !== micRunRef.current) throw cancelledStart()
-      engine.setInputActive(true)
-      engine.startPlay()
-    } catch (err) {
-      if (!isCancelled(err)) {
-        // A failed start after the microphone opened must not leave it on.
-        releaseMic()
-        const name = err instanceof Error ? err.name : ''
-        const reason =
-          name === 'NotAllowedError' || name === 'SecurityError'
-            ? 'microphone permission was denied'
-            : err instanceof Error
-              ? err.message
-              : String(err)
-        setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
-      }
-    } finally {
-      setBusy('')
-    }
-  }, [clock, currentSong, engine, getDetector, releaseMic, status.playRunning])
+    await startPlayRun(mode === 'timed')
+  }, [engine, loaded, mode, releaseMic, startPlayRun, status.playRunning])
 
-  /** Puts a parsed song in the menu and on the stage under the name it has there. */
-  const loadSong = useCallback(
-    (name: string, song: Song) => {
-      setCustomSongs((prev) => ({ ...prev, [name]: song }))
-      setSelected(name)
-      engine.setSong(song)
-      setBpm(song.bpm)
+
+  /**
+   * The weak-bar button: loops the range in Timed mode and starts Play from the tap.
+   * Ignored while a song loads, or for an empty range.
+   */
+  const practiseRange = useCallback(
+    (startBeat: number, endBeat: number) => {
+      const song = loaded?.song
+      if (!song || songLoading || !isValidLoop(song, { startBeat, endBeat })) return
+      const measures = song.measures
+      // Bars whose edges match the range; otherwise the bar holding the start and the last bar that overlaps.
+      let first = measures.findIndex((m) => Math.abs(m.startBeat - startBeat) <= 1e-6)
+      if (first < 0) first = measures.findIndex((m) => m.startBeat <= startBeat && startBeat < m.startBeat + m.beats)
+      let last = measures.findIndex((m) => Math.abs(m.startBeat + m.beats - endBeat) <= 1e-6)
+      if (last < 0) {
+        measures.forEach((m, i) => {
+          if (m.startBeat < endBeat && m.startBeat + m.beats > startBeat) last = i
+        })
+      }
+      if (first < 0 || last < first) return
+      // End any run and Listen first, so starting Play below cannot end the new run.
+      engine.stopPlay()
+      engine.stopDemo()
+      releaseMic()
+      try {
+        engine.setLoop({ startBeat, endBeat }, null)
+      } catch {
+        return
+      }
+      engine.setMode('timed')
+      setMode('timed')
+      setLoopFirst(first)
+      setLoopLast(last)
+      setLoopOn(true)
+      setRampOn(false)
+      setLoopError('')
+      void startPlayRun(true)
     },
-    [engine]
+    [engine, loaded, releaseMic, songLoading, startPlayRun]
+  )
+
+  /**
+   * Adds a saved entry to the menu, refreshes the list, and selects it. An upload
+   * only selects its song when the user has not chosen another since `seq`.
+   */
+  const showSaved = useCallback(
+    async (saved: LibraryEntry, seq: number) => {
+      setEntries((prev) => (prev.some((e) => e.id === saved.id) ? prev : [...prev, saved]))
+      const list = await refreshList()
+      const name = list?.find((e) => e.id === saved.id)?.name ?? saved.name
+      if (seq !== selectionRef.current) {
+        setStatus((s) => ({ ...s, scoreText: `Added "${name}"` }))
+        return
+      }
+      selectSong(saved.id)
+      setStatus((s) => ({ ...s, scoreText: `Loaded "${name}"` }))
+    },
+    [refreshList, selectSong]
+  )
+
+  /**
+   * Selects an import once the server has it in the list. A selection the user
+   * made while the import ran is kept: the import is only added.
+   */
+  const finishImport = useCallback(
+    async (imported: ImportedSong, seqAtStart: number) => {
+      const list = await refreshList()
+      const entry = list?.find((e) => e.id === imported.id)
+      if (!entry) {
+        // Shown in the notices, with Try again.
+        setPendingImport(imported)
+        return
+      }
+      setPendingImport(null)
+      if (seqAtStart !== selectionRef.current) {
+        setStatus((s) => ({ ...s, scoreText: `Added "${entry.name}"` }))
+        return
+      }
+      selectSong(entry.id)
+      setStatus((s) => ({ ...s, scoreText: `Loaded "${entry.name}"` }))
+    },
+    [refreshList, selectSong]
   )
 
   const handleFile = useCallback(
@@ -407,15 +790,11 @@ export function Orpheus() {
       if (AUDIO_RE.test(file.name)) {
         // Server-side transcription, minutes at a time: it rides `converting`
         // rather than `busy`, so Play and Listen stay clickable throughout.
+        const seq = selectionRef.current
         setConverting('Uploading...')
         try {
-          const { midi, title } = await transcribeAudio(file, setConverting)
-          // Titles repeat and run long; the library is keyed by name.
-          const name = songName(title)
-          // The MIDI landed in work/ as the job's own output, so it is loaded
-          // rather than saved — saving would store a second copy.
-          loadSong(name, await parseMidi(midi, 'transcription'))
-          setStatus((s) => ({ ...s, scoreText: `Loaded "${name}"` }))
+          const imported = await transcribeAudio(file, setConverting)
+          await finishImport(imported, seq)
         } catch (err) {
           setStatus((s) => ({
             ...s,
@@ -427,19 +806,18 @@ export function Orpheus() {
         }
         return
       }
+      const seq = selectionRef.current
       setBusy('Converting...')
       try {
         const buffer = await file.arrayBuffer()
-        const isXml =
-          /\.xml$|\.musicxml$/i.test(file.name) ||
-          new TextDecoder().decode(buffer.slice(0, 200)).includes('<score-partwise')
-        const song = isXml
-          ? parseMusicXML(new TextDecoder().decode(buffer))
-          : await parseMidi(buffer)
-        // The library keeps it for the next start; the menu needs it now, and
-        // under whatever name it had free.
-        const stored = await library.save(file.name.replace(/\.[^.]+$/, ''), song)
-        loadSong(stored, song)
+        const name = file.name.replace(/\.[^.]+$/, '')
+        if (looksLikeScore(file.name, buffer)) {
+          // Checked before saving, so a bad score is never stored. The original file is what gets saved.
+          parseMusicXML(decodeMusicXML(buffer))
+          await showSaved(await library.saveScore(name, file), seq)
+        } else {
+          await showSaved(await library.saveSong(name, await parseMidi(buffer)), seq)
+        }
       } catch (err) {
         setStatus((s) => ({
           ...s,
@@ -449,11 +827,12 @@ export function Orpheus() {
         setBusy('')
       }
     },
-    [loadSong]
+    [finishImport, showSaved]
   )
 
   /**
-   * YouTube URL -> backend job -> MIDI -> the song library.
+   * YouTube URL -> backend job -> the song library. The server keeps the
+   * finished song under the job's id, so the library loads it from there.
    *
    * Progress messages come straight from the server (downloading,
    * transcribing, ...), so the status line never invents a stage the backend
@@ -462,17 +841,12 @@ export function Orpheus() {
   const handleConvert = useCallback(async () => {
     const url = ytUrl.trim()
     if (!url || converting) return
+    const seq = selectionRef.current
     setConverting('Contacting the backend...')
     try {
-      const { midi, title } = await convertYouTubeToMidi(url, setConverting)
-      const song = await parseMidi(midi, 'transcription')
-      // Titles repeat and run long; the library is keyed by name.
-      const name = songName(title)
-      // The MIDI already landed in work/ as the job's own output, so it is
-      // loaded rather than saved — saving would store a second copy.
-      loadSong(name, song)
+      const imported = await importYouTube(url, setConverting)
       setYtUrl('')
-      setStatus((s) => ({ ...s, scoreText: `Loaded "${name}"` }))
+      await finishImport(imported, seq)
     } catch (err) {
       setStatus((s) => ({
         ...s,
@@ -482,8 +856,9 @@ export function Orpheus() {
     } finally {
       setConverting('')
     }
-  }, [converting, loadSong, ytUrl])
+  }, [converting, finishImport, ytUrl])
 
+  const songId = isBuiltin(selectedId) ? null : selectedId
   const diag = status.diagnostics
   const scoreText = status.scoreText
   const micLive = status.playRunning
@@ -493,7 +868,7 @@ export function Orpheus() {
   return (
     <div className="orpheus">
       <header className="masthead" ref={mastheadRef}>
-        <h1 className="piece">{selected}</h1>
+        <h1 className="piece">{heading}</h1>
         <p className={ALERT_RE.test(scoreText) ? 'score score--alert' : 'score'}>
           {scoreText || ' '}
         </p>
@@ -502,28 +877,28 @@ export function Orpheus() {
       <div className="controls" ref={controlsRef}>
         <label className="field">
           Song
-          <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-            {Object.keys(songs).map((name) => (
-              <option key={name} value={name}>
-                {name}
+          <select value={selectedId} onChange={(e) => selectSong(e.target.value)}>
+            {entries.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.draft ? `${entry.name} (draft)` : entry.name}
               </option>
             ))}
           </select>
         </label>
-        <label className="field">
-          Tempo
-          <input
-            type="range"
-            min={40}
-            max={200}
-            value={bpm}
-            onChange={(e) => setBpm(Number(e.target.value))}
-          />
-          <span className="field-value">{bpm}</span>
-        </label>
+        <TempoControls
+          speed={status.speed}
+          bpm={loaded?.song.bpm ?? 0}
+          bpmTrusted={loaded?.song.bpmTrusted ?? false}
+          metronome={metronome}
+          mode={mode}
+          disabled={loaded === null}
+          lampRef={lampRef}
+          onSpeed={(percent) => engine.setSpeed(percent)}
+          onMetronome={changeMetronome}
+        />
         <label className="field">
           Mode
-          <select value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
+          <select value={mode} onChange={(e) => changeMode(e.target.value as Mode)}>
             <option value="timed">Timed</option>
             <option value="wait">Wait for you</option>
           </select>
@@ -566,23 +941,99 @@ export function Orpheus() {
             type="button"
             className="btn btn--primary"
             onClick={() => void handlePlay()}
-            disabled={busy !== ''}
+            disabled={(busy !== '' && busy !== REQUESTING_MIC) || loaded === null}
           >
-            {status.playRunning ? 'Stop' : 'Play'}
+            {status.playRunning || busy === REQUESTING_MIC ? 'Stop' : 'Play'}
           </button>
           <button
             type="button"
             className="btn"
             onClick={() => void handleListen()}
-            disabled={busy !== ''}
+            disabled={busy !== '' || loaded === null}
           >
             {status.demoPlaying ? 'Stop' : 'Listen'}
           </button>
         </div>
+        <LoopControls
+          measures={loaded?.song.measures ?? []}
+          first={loopFirst}
+          last={loopLast}
+          enabled={loopOn}
+          rampEnabled={rampOn}
+          disabled={status.playRunning || status.demoPlaying || songLoading || busy !== ''}
+          error={loopError}
+          onChange={(first, last) => {
+            setLoopFirst(first)
+            setLoopLast(last)
+            applyLoop(first, last, loopOn, rampOn)
+          }}
+          onEnabled={(on) => {
+            setLoopOn(on)
+            applyLoop(loopFirst, loopLast, on, rampOn)
+          }}
+          onRamp={(ramp) => {
+            setRampOn(ramp)
+            applyLoop(loopFirst, loopLast, loopOn, ramp)
+          }}
+        />
+        <PracticeControls
+          options={practiceOpts}
+          selectedKey={practiceKey}
+          otherNotes={otherNotes}
+          mode={mode}
+          disabled={status.playRunning || status.demoPlaying}
+          onSelect={selectPractice}
+          onOtherNotes={changeOtherNotes}
+        />
+        <div className="sound">
+          {voiceKind === 'piano' && <span>Piano sound</span>}
+          {voiceKind === 'synth' && (
+            <>
+              <span>Simple sound. The piano sounds could not be loaded.</span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void retrySound()}
+                disabled={soundLoading || status.demoPlaying || status.playRunning}
+              >
+                Retry piano sounds
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="notices" ref={noticesRef}>
-        <div className="busy">{busy || converting || ' '}</div>
+        {listError && (
+          <p className="score score--alert">
+            {listError}{' '}
+            <button type="button" className="btn" onClick={() => void refreshList()}>
+              Try again
+            </button>
+          </p>
+        )}
+        {songError && (
+          <p className="score score--alert">
+            {songError}{' '}
+            <button type="button" className="btn" onClick={() => selectSong(selectedId)}>
+              Try again
+            </button>
+          </p>
+        )}
+        {pendingImport && (
+          <p className="score score--alert">
+            The import finished, but the song is not in the library yet.{' '}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void finishImport(pendingImport, selectionRef.current)}
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {playNotice && <p className="score">{playNotice}</p>}
+        <div className="busy">{busy || converting || (songLoading ? 'Loading song...' : '') || ' '}</div>
         <div className="telemetry">
           {micLive && (
             <div className="meter" aria-hidden="true">
@@ -618,31 +1069,31 @@ export function Orpheus() {
         engine={engine}
         clock={clock}
         getDetector={getDetector}
-        song={currentSong ?? null}
-        songId={null}
+        song={loaded?.song ?? null}
+        songId={songId}
         running={status.playRunning}
-        reloadSong={noopAsync}
-        practiseRange={noop}
+        reloadSong={reloadSong}
+        practiseRange={practiseRange}
       />
       <MicSetupPanel
         engine={engine}
         clock={clock}
         getDetector={getDetector}
-        song={currentSong ?? null}
-        songId={null}
+        song={loaded?.song ?? null}
+        songId={songId}
         running={status.playRunning}
-        reloadSong={noopAsync}
-        practiseRange={noop}
+        reloadSong={reloadSong}
+        practiseRange={practiseRange}
       />
       <RhythmPanel
         engine={engine}
         clock={clock}
         getDetector={getDetector}
-        song={currentSong ?? null}
-        songId={null}
+        song={loaded?.song ?? null}
+        songId={songId}
         running={status.playRunning}
-        reloadSong={noopAsync}
-        practiseRange={noop}
+        reloadSong={reloadSong}
+        practiseRange={practiseRange}
       />
 
       <div className="instrument">
