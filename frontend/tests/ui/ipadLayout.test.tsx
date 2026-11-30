@@ -203,6 +203,29 @@ describe('iPad layout', () => {
     expect(micSetup.unmounts).toBe(0)
   })
 
+  it('closes the Library for Play unless it has focus', async () => {
+    stubAudio()
+    const first = render(<Orpheus />)
+    const library = elementOf(first.container, 'details.library') as HTMLDetailsElement
+    expect(library.open).toBe(true)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    await waitFor(() => expect(library.open).toBe(false))
+    // The user can open it during Play.
+    fireEvent.click(library.querySelector('summary') as HTMLElement)
+    expect(library.open).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    first.unmount()
+
+    // Working in the Library keeps it open during Play.
+    const second = render(<Orpheus />)
+    const busy = elementOf(second.container, 'details.library') as HTMLDetailsElement
+    screen.getByLabelText('YouTube').focus()
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    expect(busy.open).toBe(true)
+  })
+
   it('keeps the page usable when Wake Lock fails', async () => {
     stubAudio()
     const request = vi.fn(async () => {
