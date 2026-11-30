@@ -1170,13 +1170,16 @@ export function Orpheus() {
       </div>
 
       {/* Imports only. Closed by default once the library has saved songs, and closed by a run. */}
-      <details
-        className="library"
-        ref={libraryRef}
-        open={libraryIsOpen}
-        onToggle={(e) => setLibraryOpen(e.currentTarget.open)}
-      >
-        <summary>Library</summary>
+      <details className="library" ref={libraryRef} open={libraryIsOpen}>
+        {/* The state, not the browser's toggle, decides: the first drawing is not a user's choice. */}
+        <summary
+          onClick={(e) => {
+            e.preventDefault()
+            setLibraryOpen(!libraryIsOpen)
+          }}
+        >
+          Library
+        </summary>
         <div className="library-body">
           <label className="field">
             Load file

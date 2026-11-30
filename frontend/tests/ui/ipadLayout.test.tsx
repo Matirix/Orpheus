@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { songServer, stubFetch } from '../helpers/songServer'
+import { library } from '../../src/songs/library'
 
 // The detector and the sound are replaced: these tests look at the layout and at the wake lock.
 vi.mock('../../src/audio/basic-pitch-detector', () => ({
@@ -174,6 +175,25 @@ describe('iPad layout', () => {
     expect((library as HTMLDetailsElement).open).toBe(true)
     // Import progress sits outside the Library, so it still shows when it is closed.
     expect(library.contains(elementOf(container, '.notices .busy'))).toBe(false)
+  })
+
+  it('closes the Library when there are saved songs, unless the user opens it', async () => {
+    const { unmount } = render(<Orpheus />)
+    unmount()
+
+    library.invalidate('song1')
+    const server = songServer()
+    await server.handle('/api/scores?title=Saved', { method: 'POST', body: '<score-partwise/>' })
+    stubFetch(server.handle)
+    const { container } = render(<Orpheus />)
+    const details = elementOf(container, 'details.library') as HTMLDetailsElement
+    // The browser reports the first drawing as a toggle: that is not the user's choice.
+    fireEvent(details, new Event('toggle'))
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Saved' })).toBeTruthy())
+    expect(details.open).toBe(false)
+
+    fireEvent.click(details.querySelector('summary') as HTMLElement)
+    expect(details.open).toBe(true)
   })
 
   it('keeps iPad accessibility rules', () => {
