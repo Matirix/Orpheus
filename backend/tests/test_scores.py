@@ -12,7 +12,7 @@ SCORE_TEXT = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
     '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN"'
     ' "http://www.musicxml.org/dtds/partwise.dtd">\n'
-    "<!-- a comment before the root -->\n"
+    "<!-- a comment may say <!ENTITY note> -->\n"
     '<score-partwise version="4.0" xmlns:xlink="http://www.w3.org/1999/xlink">'
     "<part-list/></score-partwise>\n"
 )
@@ -71,12 +71,28 @@ def test_score_upload_preserves_bytes():
         (b"<!DOCTYPE a><!DOCTYPE b><score-partwise/>", False),
         (b"<!DOCTYPE score-partwise [ <!ELEMENT x ANY> ]><score-partwise/>", False),
         (b"<score-partwise/>" + b" " * (5 * 1024 * 1024), False),
-        (b'<!-- <!ENTITY a "b"> --><score-partwise/>', False),
+        (b'<!-- <!ENTITY a "b"> --><score-partwise/>', True),
         (b'<?xml version="1.0"?><!-- x --><!ENTITY a "b"><score-partwise/>', False),
         (b'<!DOCTYPE score-partwise <!-- --> [<!ENTITY a "b">]><score-partwise/>', False),
         (b"<!-- x --><!DOCTYPE score-partwise [ ]><score-partwise/>", False),
         (b'<score-partwise/><![CDATA[ ]]><!ENTITY a "b">', False),
-        (b'<?pi <!ENTITY a "b"> ?><score-partwise/>', False),
+        (b'<?pi <!ENTITY a "b"> ?><score-partwise/>', True),
+        (
+            b'<!-- <!ENTITY a "b"> --><!DOCTYPE score-partwise SYSTEM "x.dtd"><score-partwise/>',
+            True,
+        ),
+        (b'<!DOCTYPE score-partwise SYSTEM "<!--" [ <!----> ]><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise SYSTEM "<![CDATA[" [<!ENTITY a "b">]><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise SYSTEM ">" [ ]><score-partwise/>', False),
+        (b'<!DOCTYPE score-partwise SYSTEM "<![CDATA["><score-partwise/>', True),
+        (b'<!DOCTYPE score-partwise SYSTEM "a[b>"><score-partwise/>', True),
+        (
+            (
+                b'<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN"'
+                b' "http://www.musicxml.org/dtds/partwise.dtd"><score-partwise/>'
+            ),
+            True,
+        ),
         (b'<score-partwise><![CDATA[<!ENTITY a "b">]]></score-partwise>', True),
         (
             (

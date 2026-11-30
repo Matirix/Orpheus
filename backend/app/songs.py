@@ -7,12 +7,12 @@ song that is.
 """
 
 import contextlib
-import re
 import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from xml.parsers import expat
 
 from .config import MAX_SCORE_BYTES, WORK_DIR
 from .store import (
@@ -36,23 +36,6 @@ MEDIA_TYPES = {
 library_lock = threading.Lock()
 # A conversion in these states owns its folder, so an upload never takes it.
 UNUSABLE_STATUSES = ("queued", "running", "error")
-
-# An XML declaration and processing instructions, then one DOCTYPE without an
-# internal subset, then the root element, which must be score-partwise. Each
-# instruction stops at its first "?>", so no input can be split in many ways.
-_INSTRUCTION = r"<\?(?:(?!\?>).)*\?>\s*"
-_PROLOG = re.compile(
-    rf"\A\s*(?:{_INSTRUCTION})*"
-    rf"(?:<!DOCTYPE[^\[<>]*>\s*(?:{_INSTRUCTION})*)?"
-    r"<score-partwise[\s/>]",
-    re.DOTALL,
-)
-# The markup that can hide a declaration: a comment, a CDATA section or a
-# processing instruction. An unterminated one runs to the end of the text.
-_SPECIAL = re.compile(
-    r"<!--.*?(?:-->|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)",
-    re.DOTALL,
-)
 
 
 def _title_of(path: Path, meta: dict[str, Any]) -> str:
@@ -183,10 +166,10 @@ def _write_record(path: Path, title: str, extra: dict[str, Any]) -> None:
 
 
 def validate_score(content: bytes) -> bool:
-    """Whether these bytes look like a partwise MusicXML score.
+    """Whether these bytes are a partwise MusicXML score with no DTD subset or entities.
 
-    Nothing is parsed as XML and no DTD is opened or fetched. The browser checks
-    that the XML is well formed.
+    expat reads the document. It refuses an internal DTD subset and any entity
+    declaration, and it never opens an external file. The browser checks the rest.
     """
     if not 0 < len(content) <= MAX_SCORE_BYTES:
         return False
@@ -196,19 +179,37 @@ def validate_score(content: bytes) -> bool:
         return False
     if "\x00" in text:
         return False
-    # Only copies are changed here; the stored bytes are untouched.
-    # A declaration is refused outside CDATA, even inside a comment or a processing instruction.
-    outside_cdata = _SPECIAL.sub(lambda m: _drop(m, "<![CDATA["), text)
-    if re.search(r"<!ENTITY", outside_cdata, re.IGNORECASE):
+    return _is_plain_score(text.encode("utf-8"))
+
+
+class _Refused(Exception):
+    """A declaration that makes the score unsafe to open."""
+
+
+def _is_plain_score(utf8: bytes) -> bool:
+    roots: list[str] = []
+
+    def refuse_subset(_name, _sysid, _pubid, has_internal_subset):
+        if has_internal_subset:
+            raise _Refused
+
+    def refuse_entity(*_args):
+        raise _Refused
+
+    def first_element(name, _attributes):
+        if not roots:
+            roots.append(name)
+
+    # The bytes are UTF-8 already, so the declaration in the file is ignored.
+    parser = expat.ParserCreate(encoding="utf-8")
+    parser.StartDoctypeDeclHandler = refuse_subset
+    parser.EntityDeclHandler = refuse_entity
+    parser.StartElementHandler = first_element
+    try:
+        parser.Parse(utf8, True)
+    except (expat.ExpatError, _Refused):
         return False
-    # The prolog may hold comments and processing instructions, but nothing else.
-    prolog = _SPECIAL.sub(lambda m: _drop(m, "<!--"), text)
-    return _PROLOG.match(prolog) is not None
-
-
-def _drop(match: re.Match[str], prefix: str) -> str:
-    """The matched markup, or nothing if it starts with `prefix`."""
-    return "" if match.group().startswith(prefix) else match.group()
+    return roots == ["score-partwise"]
 
 
 def _decode(content: bytes) -> str:
