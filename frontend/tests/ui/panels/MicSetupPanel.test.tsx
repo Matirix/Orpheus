@@ -98,6 +98,8 @@ interface Harness {
     subscribe: Mock
     setDetected: Mock
   }
+  /** The engine status callbacks the panel subscribed to, so a test can send a status. */
+  statusSubs: Set<(status: { demoPlaying: boolean }) => void>
   clock: {
     time: number
     resume: Mock
@@ -115,13 +117,17 @@ function makeHarness(offset: number | null = null): Harness {
   const log: string[] = []
   const detector = new FakeDetector(log)
   let currentOffset = offset
+  const statusSubs = new Set<(status: { demoPlaying: boolean }) => void>()
   const engine = {
     setInputOffset: vi.fn((ms: number | null) => {
       log.push('offset')
       currentOffset = ms
     }),
     getInputOffset: vi.fn(() => currentOffset),
-    subscribe: vi.fn(() => () => {}),
+    subscribe: vi.fn((cb: (status: { demoPlaying: boolean }) => void) => {
+      statusSubs.add(cb)
+      return () => statusSubs.delete(cb)
+    }),
     setDetected: vi.fn(),
   }
   const clock = {
@@ -141,7 +147,7 @@ function makeHarness(offset: number | null = null): Harness {
     reloadSong: async () => {},
     practiseRange: () => {},
   } as unknown as PanelProps
-  return { detector, engine, clock, props, log }
+  return { detector, engine, clock, props, log, statusSubs }
 }
 
 function renderPanel(patch: Partial<PanelProps> = {}) {
@@ -266,6 +272,12 @@ describe('microphone setup panel', () => {
     feed(5, 0.1, 0.2)
     expect(screen.getByRole('status').textContent).toContain('without clipping')
 
+    // A peak of 0.99 or more warns about clipping.
+    await tap('Repeat step')
+    await tap('Start step')
+    feed(5, 0.3, 0.99)
+    expect(screen.getByRole('status').textContent).toContain('clipping')
+
     // Bass: a C2 from before the step does not count; one from inside it does.
     await tap('Continue')
     const bassStart = harness.clock.time
@@ -322,6 +334,53 @@ describe('microphone setup panel', () => {
     })
     expect(screen.getByRole('status').textContent).toBe(
       'Notes were detected 50 ms late. The app will allow for this.'
+    )
+  })
+
+  it('saves a successful timing result and keeps a failed gate check', async () => {
+    // A successful timing result replaces the saved timing, in storage and in the engine.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile(KEY, { gate: 0.006 }, 120)
+    renderPanel()
+    await act(async () => {})
+    act(() => harness.detector.emitStarted(LABEL))
+    await reachTiming()
+    await runTiming(50)
+    await tap('Continue')
+    await tap('Save setup')
+    expect(storedProfile(KEY)).toMatchObject({ offsetMs: 50 })
+    expect(harness.engine.getInputOffset()).toBe(50)
+
+    // Too noisy a room: the gate check fails, the saved gate stays, and Continue still works.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile(KEY, { gate: 0.006 }, 120)
+    renderPanel()
+    await act(async () => {})
+    act(() => harness.detector.emitStarted(LABEL))
+    await tap('Set up microphone')
+    await tap('Start step')
+    feed(3, 0.015)
+    await tap('Continue')
+    await tap('Start step')
+    feed(8, 0.1)
+    expect(screen.getByRole('status').textContent).toContain('too noisy')
+    expect(harness.detector.getSettings().gate).toBe(0.006)
+    await tap('Continue')
+    expect(screen.getByRole('heading', { name: 'Loud notes' })).toBeTruthy()
+  })
+
+  it('reports a timing run with no notes after 19.1 s of audio', async () => {
+    renderPanel()
+    await reachTiming()
+    await tap('Start step')
+    // No progress events at all: the timing check gives up 10 s after the last click.
+    feed(19.1, 0)
+    expect(screen.getByRole('status').textContent).toBe(
+      'Not enough notes were heard to measure timing. Early and late results will stay off.'
     )
   })
 
@@ -570,6 +629,30 @@ describe('microphone setup panel', () => {
     expect(harness.detector.stop).toHaveBeenCalledTimes(1)
   })
 
+  it('releases only its own microphone run: the detector is interrupted', async () => {
+    renderPanel()
+    await tap('Set up microphone')
+    await tap('Start step')
+    const reason = 'Audio was interrupted. Press Play to start again.'
+    act(() => {
+      for (const cb of harness.detector.interrupted) cb(reason)
+    })
+    expect(screen.getByRole('alert').textContent).toBe(reason)
+    await tap('Cancel setup')
+    expect(harness.detector.stop).not.toHaveBeenCalled()
+  })
+
+  it('releases only its own microphone run: Listen starts', async () => {
+    renderPanel()
+    await tap('Set up microphone')
+    await tap('Start step')
+    act(() => {
+      for (const cb of harness.statusSubs) cb({ demoPlaying: true })
+    })
+    expect(screen.queryByRole('button', { name: 'Cancel setup' })).toBeNull()
+    expect(harness.detector.stop).toHaveBeenCalledTimes(1)
+  })
+
   it('releases only its own microphone run: a start that Play aborts', async () => {
     harness.detector.start.mockImplementationOnce(async () => {
       throw new DOMException('Start was cancelled.', 'AbortError')
@@ -787,9 +870,11 @@ describe('microphone setup panel', () => {
     await tap('Start step')
     const before = screen.getByRole('status').textContent
 
-    // Two seconds of audio, a batch every 10 ms: the meter may update 10 times a second.
+    // Two seconds of audio, a batch every 10 ms, with the level changing on every batch.
+    // The meter may update 10 times a second, so there are some updates but at most 20.
     commits = 0
-    feed(2, 0.2, 0.3, 0.01)
+    for (let i = 0; i < 200; i++) feed(0.01, 0.1 + (i % 50) / 100, 0.3, 0.01)
+    expect(commits).toBeGreaterThan(5)
     expect(commits).toBeLessThanOrEqual(20)
     expect(screen.getByRole('status').textContent).toBe(before)
 
