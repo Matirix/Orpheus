@@ -79,6 +79,8 @@ interface Results {
   peak: number | null
   bass: boolean | null
   heard: number[] | null
+  /** Whether the notes heard were all within one chord window. */
+  together: boolean
   /** 'skipped' when the player skipped timing. */
   timing: TimingResult | 'skipped' | null
 }
@@ -89,6 +91,7 @@ const EMPTY_RESULTS: Results = {
   peak: null,
   bass: null,
   heard: null,
+  together: false,
   timing: null,
 }
 
@@ -189,7 +192,11 @@ function resultLine(step: StepName, results: Results): string {
           : 'C2 was not heard. Repeat the step, or continue.'
     case 'chord':
       if (results.heard === null) return ''
-      if (results.heard.length === CHORD.length) return 'C4, E4 and G4 were heard together.'
+      if (results.heard.length === CHORD.length) {
+        return results.together
+          ? 'C4, E4 and G4 were heard together.'
+          : 'C4, E4 and G4 were heard, but not together. Repeat the step, or continue.'
+      }
       return `Heard: ${results.heard.map((m) => NOTE_NAME[m] ?? '').join(', ') || 'none'}. Repeat the step, or continue.`
     case 'timing':
       return results.timing === null ? '' : timingLine(results.timing)
@@ -489,7 +496,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
         record({ bass: null })
         break
       case 'chord':
-        record({ heard: null })
+        record({ heard: null, together: false })
         break
       case 'timing':
         record({ timing: null })
@@ -573,7 +580,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
 
   function finishChord(run: StepRun): void {
     if (!endStep(run)) return
-    record({ heard: chordNotes(run.notes, CHORD, CHORD_WINDOW_S).heard })
+    const chord = chordNotes(run.notes, CHORD, CHORD_WINDOW_S)
+    record({ heard: chord.heard, together: chord.complete })
     dispatch({ type: 'stepEnded' })
   }
 

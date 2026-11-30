@@ -323,6 +323,45 @@ describe('microphone setup panel', () => {
     )
   })
 
+  it('checks that chord notes are played together', async () => {
+    renderPanel()
+    await tap('Set up microphone')
+    await tap('Start step')
+    feed(3, 0.001)
+    await tap('Continue')
+    await tap('Start step')
+    feed(8, 0.02)
+    await tap('Continue')
+    await tap('Start step')
+    feed(5, 0.3, 0.5)
+    await tap('Continue')
+    await tap('Skip')
+    await tap('Start step')
+
+    // C4, E4 and G4 are all heard, but 3 s apart: not a chord.
+    const apart = harness.clock.time
+    act(() => {
+      harness.detector.emitEvent(60, apart + 0.5)
+      harness.detector.emitEvent(64, apart + 2.5)
+      harness.detector.emitEvent(67, apart + 3.5)
+    })
+    feed(10, 0)
+    expect(screen.getByRole('status').textContent).toBe(
+      'C4, E4 and G4 were heard, but not together. Repeat the step, or continue.'
+    )
+
+    // Repeated within one second: the step passes.
+    await tap('Repeat step')
+    await tap('Start step')
+    const together = harness.clock.time
+    act(() => {
+      harness.detector.emitEvent(60, together + 0.5)
+      harness.detector.emitEvent(64, together + 1.0)
+      harness.detector.emitEvent(67, together + 1.3)
+    })
+    expect(screen.getByRole('status').textContent).toBe('C4, E4 and G4 were heard together.')
+  })
+
   it('applies the correct profile before playing', async () => {
     seedProfile(KEY, { gate: 0.006, onsetThreshold: 0.65, speed: 'accurate' }, 120)
     renderPanel()
