@@ -216,6 +216,11 @@ describe('iPad layout', () => {
     expect(orpheus).toContain('env(safe-area-inset-right')
     expect(orpheus).toContain('@media (max-height: 560px) and (orientation: landscape)')
     expect(orpheus).toContain('--keyboard-h: 112px')
+    // The practice bar sticks to the window, so body must not scroll on its own.
+    expect(ruleOf(orpheus, '.controls')).toContain('position: sticky')
+    expect(ruleOf(global, 'html')).toContain('overflow-x: hidden')
+    expect(ruleOf(global, 'html,\nbody')).toContain('max-width: 100%')
+    expect(ruleOf(global, 'html,\nbody')).not.toContain('overflow')
     expect(global).toContain('@media (prefers-reduced-motion: reduce)')
     expect(global).toContain(':focus-visible')
   })

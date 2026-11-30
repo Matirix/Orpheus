@@ -41,6 +41,10 @@ body {
   /* the piano keyboard spans the full viewport width */
   width: 100%;
   max-width: 100%;
+}
+
+/* Only on html: on body it would stop the practice bar from sticking. */
+html {
   overflow-x: hidden;
 }
 
