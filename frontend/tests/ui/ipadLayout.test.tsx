@@ -417,6 +417,8 @@ describe('iPad layout', () => {
     expect(ruleOf(global, 'html')).toContain('overflow-x: hidden')
     expect(ruleOf(global, 'html,\nbody')).toContain('max-width: 100%')
     expect(ruleOf(global, 'html,\nbody')).not.toContain('overflow')
+    // The safe-area insets are zero unless the page asks to draw under the notch.
+    expect(readFileSync(resolve('index.html'), 'utf8')).toContain('viewport-fit=cover')
     expect(global).toContain('@media (prefers-reduced-motion: reduce)')
     expect(global).toContain(':focus-visible')
   })
