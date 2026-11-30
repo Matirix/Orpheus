@@ -13,6 +13,7 @@ import type { Song } from '../songs/types'
 import type { Mode } from '../game/modes'
 import { practiceOptions, type OtherNotes } from '../game/practice'
 import { MIN_FALLING_HEIGHT } from '../render/layout'
+import { ScoreView } from '../render/score-view'
 import { ResultsPanel } from './panels/ResultsPanel'
 import { MicSetupPanel } from './panels/MicSetupPanel'
 import { RhythmPanel } from './panels/RhythmPanel'
@@ -88,6 +89,31 @@ function keyboardHeight(): number {
 const ALERT_RE = /unavailable|failed|denied|Could not start/i
 const noop = () => {}
 
+const ZOOM_KEY = 'orpheus.scoreZoom.v1'
+const DEFAULT_ZOOM = 45
+const ZOOM_STEP = 5
+const MIN_ZOOM = 30
+const MAX_ZOOM = 80
+const SCORE_FAILED = 'The full score could not be shown, so the simple staff is being used.'
+
+/** The saved zoom if it is a usable value; otherwise the default. Storage can be blocked, so it is read defensively. */
+function readZoom(): number {
+  try {
+    const value = Number(window.localStorage.getItem(ZOOM_KEY))
+    return Number.isFinite(value) && value >= MIN_ZOOM && value <= MAX_ZOOM ? value : DEFAULT_ZOOM
+  } catch {
+    return DEFAULT_ZOOM
+  }
+}
+
+function saveZoom(zoom: number): void {
+  try {
+    window.localStorage.setItem(ZOOM_KEY, String(zoom))
+  } catch {
+    // The zoom still applies for this visit.
+  }
+}
+
 /** Detaches the engine listeners of each detector, so a disposed one stops feeding the engine. */
 const detachers = new WeakMap<NoteDetector, () => void>()
 
@@ -161,6 +187,10 @@ export function Orpheus() {
   const [loopOn, setLoopOn] = useState(false)
   const [rampOn, setRampOn] = useState(false)
   const [loopError, setLoopError] = useState('')
+  // The score is loading, shown, or replaced by the simple staff (no notation, or a score that failed).
+  const [scorePhase, setScorePhase] = useState<'loading' | 'notation' | 'simple'>('simple')
+  const [scoreFailed, setScoreFailed] = useState(false)
+  const [zoom, setZoom] = useState(readZoom)
   // A Play request that is still starting. Pressing Stop then cancels it.
   const playPendingRef = useRef(false)
   // Bumped on every selection. A load or import that finishes after a newer selection is ignored.
@@ -187,9 +217,14 @@ export function Orpheus() {
   const mastheadRef = useRef<HTMLElement | null>(null)
   const controlsRef = useRef<HTMLDivElement | null>(null)
   const noticesRef = useRef<HTMLDivElement | null>(null)
+  const scoreAreaRef = useRef<HTMLDivElement | null>(null)
+  const scoreHostRef = useRef<HTMLDivElement | null>(null)
+  const scoreViewRef = useRef<ScoreView | null>(null)
 
   const heading = entries.find((e) => e.id === selectedId)?.name ?? ''
   const practiceOpts = useMemo(() => (loaded ? practiceOptions(loaded.song) : []), [loaded])
+  // Each warning is shown once, however many parts or repeats raised it.
+  const scoreWarnings = useMemo(() => [...new Set(loaded?.song.warnings ?? [])], [loaded])
 
   /** Lists the songs on the server. Only the list is fetched: a song is downloaded when it is selected. */
   const refreshList = useCallback(async (): Promise<LibraryEntry[] | null> => {
@@ -456,6 +491,74 @@ export function Orpheus() {
   }, [engine, releaseMic])
 
 
+  // One score view for as long as the page is shown. Unmounting detaches it from the engine first.
+  useEffect(() => {
+    const host = scoreHostRef.current
+    if (!host) return
+    const view = new ScoreView()
+    view.mount(host)
+    scoreViewRef.current = view
+    view.setZoom(readZoom()).catch(noop)
+    return () => {
+      engine.setScoreView(null)
+      view.unmount()
+      if (scoreViewRef.current === view) scoreViewRef.current = null
+    }
+  }, [engine])
+
+  // Loads the selected song's score. Only the newest load may attach its score to the engine.
+  useEffect(() => {
+    const view = scoreViewRef.current
+    if (!view) return
+    // The previous song's score must not stay attached while this one loads.
+    engine.setScoreView(null)
+    if (!loaded?.song.notation) {
+      view.clear()
+      setScorePhase('simple')
+      setScoreFailed(false)
+      return
+    }
+    let current = true
+    setScorePhase('loading')
+    setScoreFailed(false)
+    view.load(loaded.song).then(
+      () => {
+        if (!current) return
+        engine.setScoreView(view)
+        setScorePhase('notation')
+      },
+      (err: unknown) => {
+        if (!current) return
+        console.error('The score could not be shown', err)
+        view.clear()
+        engine.setScoreView(null)
+        setScorePhase('simple')
+        setScoreFailed(true)
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [engine, loaded])
+
+  /** Saves the zoom and redraws the score when one is shown. A failed redraw falls back to the simple staff. */
+  const changeZoom = useCallback(
+    (next: number) => {
+      setZoom(next)
+      saveZoom(next)
+      const view = scoreViewRef.current
+      if (!view) return
+      view.setZoom(next).catch((err: unknown) => {
+        console.error('The score could not be zoomed', err)
+        view.clear()
+        engine.setScoreView(null)
+        setScorePhase('simple')
+        setScoreFailed(true)
+      })
+    },
+    [engine]
+  )
+
   // Size the instrument from the window, not from its own box: measuring the
   // stage's own width/height feeds the answer back into the question and the
   // well grows on every frame.
@@ -467,7 +570,17 @@ export function Orpheus() {
     const masthead = mastheadRef.current
     const controls = controlsRef.current
     const notices = noticesRef.current
-    if (!keyboardEl || !falling || !staff || !stage || !masthead || !controls || !notices)
+    const scoreArea = scoreAreaRef.current
+    if (
+      !keyboardEl ||
+      !falling ||
+      !staff ||
+      !stage ||
+      !masthead ||
+      !controls ||
+      !notices ||
+      !scoreArea
+    )
       return
 
     let last = { width: 0, height: 0 }
@@ -493,7 +606,7 @@ export function Orpheus() {
     // opening, the staff's first draw) is watched too, or the keyboard would
     // drift below the fold unnoticed.
     const observer = new ResizeObserver(relayout)
-    for (const el of [stage, staff, masthead, controls, notices]) observer.observe(el)
+    for (const el of [stage, staff, masthead, controls, notices, scoreArea]) observer.observe(el)
     window.addEventListener('resize', relayout)
     return () => {
       observer.disconnect()
@@ -1097,7 +1210,44 @@ export function Orpheus() {
       />
 
       <div className="instrument">
-        <canvas ref={staffRef} className="staff-canvas" />
+        <div className="score-area" ref={scoreAreaRef}>
+          {scorePhase !== 'simple' && (
+            <div className="score-tools">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => changeZoom(Math.max(MIN_ZOOM, zoom - ZOOM_STEP))}
+                disabled={zoom <= MIN_ZOOM}
+              >
+                Zoom out
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => changeZoom(Math.min(MAX_ZOOM, zoom + ZOOM_STEP))}
+                disabled={zoom >= MAX_ZOOM}
+              >
+                Zoom in
+              </button>
+            </div>
+          )}
+          {scoreFailed && <p className="score score--alert">{SCORE_FAILED}</p>}
+          {scorePhase === 'loading' && <p className="score-loading">Loading score...</p>}
+          {(loaded?.song.draft || scoreWarnings.length > 0) && (
+            <div className="score-notes">
+              {loaded?.song.draft && (
+                <p className="score-note">Draft score: check the rhythm before practising.</p>
+              )}
+              {scoreWarnings.map((text) => (
+                <p key={text} className="score-note">
+                  {text}
+                </p>
+              ))}
+            </div>
+          )}
+          <div className="score-host" ref={scoreHostRef} hidden={scorePhase !== 'notation'} />
+        </div>
+        <canvas ref={staffRef} className="staff-canvas" hidden={scorePhase !== 'simple'} />
         <div className="felt" />
         <div className="stage" ref={stageRef}>
           <canvas ref={fallingRef} className="falling-canvas" />

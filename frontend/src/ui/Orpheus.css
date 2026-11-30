@@ -350,8 +350,55 @@ input[type='url']:disabled {
   overflow-y: hidden;
 }
 
+/* hidden must win over the display rules below, or a hidden canvas or score still takes its place. */
+.orpheus [hidden] {
+  display: none !important;
+}
+
 .staff-canvas {
   display: block;
+  background: var(--paper);
+}
+
+/* The full score replaces the staff. Its own scroller moves it sideways, so the page does not. */
+.score-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.score-area > .score,
+.score-loading,
+.score-notes,
+.score-tools {
+  padding-inline: var(--gutter);
+}
+
+.score-tools {
+  display: flex;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.score-loading {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.score-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.score-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.score-host {
   background: var(--paper);
 }
 
