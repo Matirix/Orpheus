@@ -7,10 +7,13 @@ import { songServer, stubFetch } from '../helpers/songServer'
 import { library } from '../../src/songs/library'
 
 // The detector and the sound are replaced: these tests look at the layout and at the wake lock.
+const detector = vi.hoisted(() => ({ startError: null as Error | null }))
 vi.mock('../../src/audio/basic-pitch-detector', () => ({
   BasicPitchDetector: class {
     preload = async () => {}
-    start = async () => {}
+    start = async () => {
+      if (detector.startError) throw detector.startError
+    }
     stop = () => {}
     dispose = () => {}
     onNotes = () => () => {}
@@ -51,7 +54,22 @@ function ruleOf(css: string, selector: string): string {
   return match?.[1] ?? ''
 }
 
+/** Play needs an audio context; jsdom has none. */
+function stubAudio(): void {
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      state = 'running'
+      currentTime = 0
+      sampleRate = 48000
+      resume = async () => {}
+      close = async () => {}
+    }
+  )
+}
+
 beforeEach(() => {
+  detector.startError = null
   window.localStorage.clear()
   HTMLCanvasElement.prototype.getContext = vi.fn(
     () => null
@@ -69,32 +87,60 @@ afterEach(() => {
 
 describe('iPad layout', () => {
   it('uses Wake Lock only for Play', async () => {
+    stubAudio()
+    // Each page builds its own lock, so each case stubs the browser's lock afresh.
+    const fakeLock = () => {
+      const sentinel = { release: vi.fn(async () => {}), addEventListener: vi.fn() }
+      const request = vi.fn(async () => sentinel)
+      Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true })
+      return { sentinel, request }
+    }
+
+    // Play asks for the lock; Listen releases it and asks for none.
+    const playing = fakeLock()
+    const first = render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(playing.request).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: 'Stop' })
+    fireEvent.click(screen.getByRole('button', { name: 'Listen' }))
+    await waitFor(() => expect(playing.sentinel.release).toHaveBeenCalled())
+    expect(playing.request).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    // Stop releases the lock.
+    const stopped = fakeLock()
+    const second = render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(stopped.request).toHaveBeenCalledTimes(1))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(stopped.sentinel.release).toHaveBeenCalled())
+    second.unmount()
+
+    // Listen on its own never asks for the lock.
+    const listening = fakeLock()
+    const third = render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Listen' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    expect(listening.request).not.toHaveBeenCalled()
+    third.unmount()
+  })
+
+  it('releases Wake Lock when Play does not start', async () => {
+    stubAudio()
     const sentinel = { release: vi.fn(async () => {}), addEventListener: vi.fn() }
     const request = vi.fn(async () => sentinel)
     Object.defineProperty(navigator, 'wakeLock', { value: { request }, configurable: true })
+    // The microphone start is cancelled, as when another Play or Stop takes over.
+    detector.startError = new DOMException('cancelled', 'AbortError')
 
     render(<Orpheus />)
     fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
-
-    // Listen takes the sound instead, and the lock is released first.
-    fireEvent.click(screen.getByRole('button', { name: 'Listen' }))
     await waitFor(() => expect(sentinel.release).toHaveBeenCalled())
-    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the page usable when Wake Lock fails', async () => {
-    // Play needs an audio context; jsdom has none.
-    vi.stubGlobal(
-      'AudioContext',
-      class {
-        state = 'running'
-        currentTime = 0
-        sampleRate = 48000
-        resume = async () => {}
-        close = async () => {}
-      }
-    )
+    stubAudio()
     const request = vi.fn(async () => {
       throw new Error('denied')
     })

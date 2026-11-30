@@ -866,9 +866,10 @@ export function Orpheus() {
         }
       } catch (err) {
         // A start that an older Play or Stop has overtaken must not touch the newer one.
-        if (run === micRunRef.current && !isCancelled(err)) {
-          // A failed start after the microphone opened must not leave it on.
+        if (run === micRunRef.current) {
+          // A failed or cancelled start must not leave the microphone or the wake lock on.
           releaseMic()
+          if (isCancelled(err)) return
           const name = err instanceof Error ? err.name : ''
           const reason =
             name === 'NotAllowedError' || name === 'SecurityError'
