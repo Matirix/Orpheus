@@ -632,6 +632,32 @@ describe('microphone setup panel', () => {
     expect(screen.getByRole('button', { name: 'Repeat step' })).toBeTruthy()
   })
 
+  it('applies the correct profile before playing: a detector that loads late', async () => {
+    // The first load (on mount) fails. Later loads succeed.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile(KEY, {}, 120)
+    const getDetector = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('module failed'))
+      .mockResolvedValue(harness.detector)
+    renderPanel({ getDetector } as unknown as Partial<PanelProps>)
+    await act(async () => {})
+
+    await tap('Set up microphone')
+    await tap('Start step')
+    expect(harness.engine.getInputOffset()).toBe(120)
+
+    // Play takes over the microphone: setup closes and never stops it.
+    act(() => harness.detector.emitStarted(LABEL))
+    act(() => {
+      vi.advanceTimersByTime(2500)
+    })
+    expect(screen.queryByRole('button', { name: 'Cancel setup' })).toBeNull()
+    expect(harness.detector.stop).not.toHaveBeenCalled()
+  })
+
   it('applies and saves detection settings', async () => {
     renderPanel()
     await act(async () => {})

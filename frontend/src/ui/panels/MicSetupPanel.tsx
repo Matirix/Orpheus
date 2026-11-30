@@ -270,6 +270,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
   const resultsRef = useRef<Results>(EMPTY_RESULTS)
   const snapshotRef = useRef<Snapshot | null>(null)
   const interruptRef = useRef<string | null>(null)
+  /** The input announcement subscription. Held from the first detector that loads. */
+  const offStartedRef = useRef<(() => void) | null>(null)
   /** Detection changes made before any input was known, to save for the first input. */
   const pendingRef = useRef<Partial<DetectorSettings>>({})
   const meterAtRef = useRef(0)
@@ -394,6 +396,13 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
     dispatch({ type: 'close' })
   }
 
+  /** Uses a loaded detector. Subscribes to its input announcement once, whichever load succeeds. */
+  function attach(detector: NoteDetector): void {
+    detectorRef.current = detector
+    if (offStartedRef.current !== null) return
+    offStartedRef.current = detector.onStarted((label) => handlersRef.current?.onStarted(detector, label))
+  }
+
   /**
    * Subscribes to the level, note and progress callbacks the first time setup starts the
    * microphone. Until then the panel listens to nothing but the input announcement.
@@ -439,7 +448,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
     try {
       const detector = await getDetector()
       if (genRef.current !== gen) return
-      detectorRef.current = detector
+      attach(detector)
       listen(detector)
       snapshot(detector)
       micRef.current = 'starting'
@@ -527,7 +536,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
       try {
         const detector = await getDetector()
         if (genRef.current !== gen) return
-        detectorRef.current = detector
+        attach(detector)
         snapshot(detector)
         syncView()
       } catch (err) {
@@ -702,15 +711,13 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
 
   useEffect(() => {
     let alive = true
-    let offStarted: (() => void) | null = null
     void getDetector().then(
       (detector) => {
         // Unmounted while the detector was loading: subscribe to nothing.
         if (!alive) return
-        detectorRef.current = detector
         // Only the input announcement is needed before setup: it applies the saved profile.
         // A new detector has the default settings, so the view already shows them.
-        offStarted = detector.onStarted((label) => handlersRef.current?.onStarted(detector, label))
+        attach(detector)
       },
       // The error is shown only when the player opens setup.
       () => {}
@@ -721,7 +728,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
     document.addEventListener('visibilitychange', hide)
     return () => {
       alive = false
-      offStarted?.()
+      offStartedRef.current?.()
+      offStartedRef.current = null
       document.removeEventListener('visibilitychange', hide)
       handlersRef.current?.unmount()
     }
