@@ -200,4 +200,31 @@ describe('engine score states', () => {
     expect(view.calls - calls).toBe(0)
     expect(reads).toBeLessThan(200)
   })
+
+  it('draws the simple staff only without a score', () => {
+    const { driver, engine } = setup(scoreSong([{ midi: 60, startBeat: 0, beats: 2, symbols: ['a1'] }]))
+    // A staff canvas whose context counts the clears a frame makes.
+    let clears = 0
+    const store: Record<PropertyKey, unknown> = {}
+    const context = new Proxy(store, {
+      get: (target, key) => (key === 'clearRect' ? () => clears++ : key in target ? target[key] : () => undefined),
+      set: (target, key, value: unknown) => {
+        target[key] = value
+        return true
+      },
+    }) as unknown as CanvasRenderingContext2D
+    const staff = document.createElement('canvas')
+    vi.spyOn(staff, 'getContext').mockReturnValue(context)
+    engine.mount(document.createElement('div'), document.createElement('canvas'), staff, 1200)
+
+    engine.startPlay()
+    driver.step(16)
+    expect(clears).toBe(0)
+
+    engine.setScoreView(null)
+    driver.step(16)
+    expect(clears).toBeGreaterThan(0)
+  })
+
 })
+
