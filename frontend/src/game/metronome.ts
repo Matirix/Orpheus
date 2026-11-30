@@ -64,9 +64,10 @@ export function pulsesBetween(
 export function countInLength(song: Song, startBeat: number, bps: number): number {
   const meter = meterAt(song, startBeat)
   const bar = meterBeats(meter)
-  if (bar / bps <= MAX_COUNT_IN_S) return bar
+  // A bar of exactly the limit is not over it: the tolerance stops float rounding from cutting it.
+  if (bar / bps <= MAX_COUNT_IN_S + EPS) return bar
   const pulse = pulseBeats(meter)
-  if ((2 * pulse) / bps <= MAX_COUNT_IN_S) return 2 * pulse
+  if ((2 * pulse) / bps <= MAX_COUNT_IN_S + EPS) return 2 * pulse
   return pulse
 }
 

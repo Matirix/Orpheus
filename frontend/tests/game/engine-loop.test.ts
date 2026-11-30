@@ -43,6 +43,11 @@ function at(t: number, clock: FakeClock, driver: ReturnType<typeof makeDriver>):
   driver.step(0)
 }
 
+/** Runs frames from `from` to `to` in steps, as a browser would. */
+function run(from: number, to: number, clock: FakeClock, driver: ReturnType<typeof makeDriver>, step = 0.02): void {
+  for (let t = from; t <= to + 1e-9; t += step) at(t, clock, driver)
+}
+
 function strike(midi: number, time: number): NoteOnEvent {
   return { midi, time, confidence: 0.9, source: 'mic', provisional: false }
 }
@@ -286,6 +291,26 @@ describe('loops', () => {
     // the note that runs past the loop's end is cut there: beat 6 to beat 8 is 1 s at 120 BPM
     expect(clock.played[1]?.duration).toBeCloseTo(1, 6)
     expect(engine.getStatus().scoreText).toBe('Finished')
+  })
+
+  it('keeps the status text during count-ins', () => {
+    // A loop from beat 8 starts its count-in at beat 4: the text stays "Get ready..." until beat 8.
+    const notes = Array.from({ length: 12 }, (_, i) => ({ midi: 60, startBeat: i, beats: 1 }))
+    const late = songOf(notes)
+    const lateSetup = setup(notes)
+    lateSetup.engine.setLoop(loopOf(late, 2, 2))
+    lateSetup.engine.startPlay()
+    at(0.1, lateSetup.clock, lateSetup.driver)
+    expect(lateSetup.engine.getStatus().scoreText).toBe('Get ready...')
+
+    // A loop from beat 0 has a count-in before its first beat: its later laps still show their counts.
+    const four = [0, 1, 2, 3].map((b) => ({ midi: 60 + b, startBeat: b, beats: 1 }))
+    const song = songOf(four)
+    const { clock, driver, engine } = setup(four)
+    engine.setLoop(loopOf(song, 0, 0))
+    engine.startPlay()
+    run(0, 4.5, clock, driver)
+    expect(engine.getStatus().scoreText).toBe('Pass 2: Hit 0 / 4')
   })
 
   it('creates the next lap before routing an event', () => {

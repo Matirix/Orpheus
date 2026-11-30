@@ -735,7 +735,9 @@ export class GameEngine {
     const extra = lap.entries.filter((e) => e.verdict === 'extra').length
     const tail = extra > 0 ? ` · ${extra} extra` : ''
     const hits = lap.notes.filter((n) => n.state === 1).length
-    if (this.t >= 0) {
+    // The first lap's text waits for its song start; later laps always show their counts.
+    const songStart = lap.mode === 'timed' ? lap.startBeat : 0
+    if (lap.index > 0 || this.t >= songStart) {
       const pass = this.loop ? `Pass ${lap.index + 1}: ` : ''
       this.setScore(`${pass}Hit ${hits} / ${lap.totalNotes}${tail}`)
     }

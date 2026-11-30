@@ -81,6 +81,16 @@ describe('metronome', () => {
     expect(countInLength(fourFour, 0, 2)).toBe(4)
     // 6/8 at 0.5 beats/s: a bar is 3 / 0.5 = 6 s, which is not over 6 s
     expect(countInLength(songOf(6, 8, 3), 0, 0.5)).toBe(3)
+    // a bar of exactly 6 s is not over the limit, at any whole speed from 25 to 100%
+    for (const numerator of [2, 3, 4, 5]) {
+      for (let percent = 25; percent <= 100; percent++) {
+        const bpm = (numerator * 1000) / percent
+        const bps = (bpm * percent) / 100 / 60
+        expect(countInLength(songOf(numerator, 4, numerator), 0, bps), `${numerator}/4 at ${percent}%`).toBe(
+          numerator
+        )
+      }
+    }
   })
 
   it('does not burst after a stall', () => {
