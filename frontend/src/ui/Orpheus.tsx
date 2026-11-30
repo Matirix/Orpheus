@@ -261,6 +261,7 @@ export function Orpheus() {
   const fallingRef = useRef<HTMLCanvasElement | null>(null)
   const staffRef = useRef<HTMLCanvasElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const instrumentRef = useRef<HTMLDivElement | null>(null)
   const mastheadRef = useRef<HTMLElement | null>(null)
   const controlsRef = useRef<HTMLDivElement | null>(null)
   const noticesRef = useRef<HTMLDivElement | null>(null)
@@ -648,6 +649,7 @@ export function Orpheus() {
     const notices = noticesRef.current
     const scoreArea = scoreAreaRef.current
     const library = libraryRef.current
+    const instrument = instrumentRef.current
     if (
       !keyboardEl ||
       !falling ||
@@ -657,14 +659,19 @@ export function Orpheus() {
       !controls ||
       !notices ||
       !scoreArea ||
-      !library
+      !library ||
+      !instrument
     )
       return
 
     let last = { width: 0, height: 0, ratio: 0 }
 
     const relayout = () => {
-      const width = Math.round(document.documentElement.clientWidth) || window.innerWidth
+      const pad = getComputedStyle(instrument)
+      const sides =
+        (Number.parseFloat(pad.paddingLeft) || 0) + (Number.parseFloat(pad.paddingRight) || 0)
+      // The instrument's width comes from the page, never from the keys inside it, which scroll.
+      const width = Math.floor((instrument.clientWidth || window.innerWidth) - sides)
       const rect = stage.getBoundingClientRect()
       // Document-relative so a scrolled page does not distort the answer.
       const top = rect.top + window.scrollY
@@ -686,7 +693,7 @@ export function Orpheus() {
     // opening, the staff's first draw) is watched too, or the keyboard would
     // drift below the fold unnoticed.
     const observer = new ResizeObserver(relayout)
-    for (const el of [stage, staff, masthead, controls, notices, scoreArea, library]) {
+    for (const el of [stage, staff, masthead, controls, notices, scoreArea, library, instrument]) {
       observer.observe(el)
     }
     window.addEventListener('resize', relayout)
@@ -1263,7 +1270,7 @@ export function Orpheus() {
         )}
       </div>
 
-      <div className="instrument">
+      <div className="instrument" ref={instrumentRef}>
         <div className="score-area" ref={scoreAreaRef} hidden={view === 'falling'}>
           {scorePhase !== 'simple' && (
             <div className="score-tools">

@@ -213,6 +213,7 @@ input[type='file'] {
 
 input[type='file']::file-selector-button {
   margin: 0 8px 0 0;
+  min-height: 44px;
   padding: 6px 12px;
   font: inherit;
   font-size: 13px;
@@ -419,6 +420,8 @@ input[type='url']:disabled {
 
 .instrument {
   margin-top: clamp(10px, 1.8vh, 18px);
+  /* At least a gutter each side of every area, so the keys never touch the screen edge. */
+  padding-inline: var(--gutter);
   /* one horizontal scroll for manuscript, well and keys, so the three stay
      registered even when the keyboard is wider than the window */
   overflow-x: auto;
@@ -440,13 +443,6 @@ input[type='url']:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.score-area > .score,
-.score-loading,
-.score-notes,
-.score-tools {
-  padding-inline: var(--gutter);
 }
 
 .score-tools {
@@ -500,6 +496,9 @@ input[type='url']:disabled {
 .key {
   position: absolute;
   top: 0;
+  /* A long press must not select text; Safari needs the prefixed form. */
+  -webkit-user-select: none;
+  user-select: none;
   box-sizing: border-box;
   border: 1px solid #000;
   border-radius: 0 0 3px 3px;

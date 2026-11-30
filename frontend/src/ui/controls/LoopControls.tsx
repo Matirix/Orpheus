@@ -80,7 +80,7 @@ export function LoopControls({
       >
         Loop
       </button>
-      <label>
+      <label className="check">
         <input
           type="checkbox"
           checked={rampEnabled}

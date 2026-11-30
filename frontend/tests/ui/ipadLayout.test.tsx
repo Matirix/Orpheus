@@ -216,6 +216,15 @@ describe('iPad layout', () => {
     expect(orpheus).toContain('env(safe-area-inset-right')
     expect(orpheus).toContain('@media (max-height: 560px) and (orientation: landscape)')
     expect(orpheus).toContain('--keyboard-h: 112px')
+    // The instrument keeps a gutter on both sides, and the keys do not select text on a long press.
+    expect(ruleOf(orpheus, '.instrument')).toContain('padding-inline: var(--gutter)')
+    expect(ruleOf(orpheus, '.key')).toContain('-webkit-user-select: none')
+    expect(ruleOf(orpheus, "input[type='file']::file-selector-button")).toContain('min-height: 44px')
+    // The speed-up option is a 44 px row, so it is a check label like the others.
+    const { unmount } = render(<Orpheus />)
+    expect(screen.getByLabelText(/Speed up 5%/).closest('label')).toHaveClass('check')
+    unmount()
+
     // The practice bar sticks to the window, so body must not scroll on its own.
     expect(ruleOf(orpheus, '.controls')).toContain('position: sticky')
     expect(ruleOf(global, 'html')).toContain('overflow-x: hidden')
