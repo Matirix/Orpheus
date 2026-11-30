@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { library } from '../../src/songs/library'
+import { GameEngine } from '../../src/game/engine'
 import type { Song } from '../../src/songs/types'
 import { songServer, stubFetch } from '../helpers/songServer'
 import { testSong } from '../helpers/song'
@@ -122,6 +123,8 @@ describe('the score in the page', () => {
   it('chooses notation or the simple staff', async () => {
     const server = serveSongs()
     server.handle('/api/scores?title=Plain', { method: 'POST', body: PLAIN })
+    // What the engine is given decides what is drawn: the view for notation, nothing for the staff.
+    const attach = vi.spyOn(GameEngine.prototype, 'setScoreView')
     const { container } = render(<Orpheus />)
     // The built-in song has no notation, so the staff is shown.
     expect(staffCanvas(container).hidden).toBe(false)
@@ -133,6 +136,7 @@ describe('the score in the page', () => {
     expect(staffCanvas(container).hidden).toBe(true)
     expect(screen.getByRole('button', { name: 'Zoom in' })).toBeTruthy()
     expect(fake.FakeScoreView.resets).toBe(1)
+    expect(attach.mock.lastCall?.[0]).toBeInstanceOf(fake.FakeScoreView)
 
     const builtin = Array.from((screen.getByLabelText(/Song/i) as HTMLSelectElement).options).find(
       (o) => o.value.startsWith('builtin:')
@@ -143,6 +147,8 @@ describe('the score in the page', () => {
     expect(scoreHost(container).hidden).toBe(true)
     expect(screen.queryByRole('button', { name: 'Zoom in' })).toBeNull()
     expect(fake.FakeScoreView.clears).toBeGreaterThan(0)
+    expect(attach.mock.lastCall?.[0]).toBeNull()
+    attach.mockRestore()
   })
 
   it('falls back without blocking practice', async () => {
