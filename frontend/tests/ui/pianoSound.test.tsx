@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { loadVoice } from '../../src/playback/sampler'
 import type { PianoVoice } from '../../src/playback/clock'
@@ -111,6 +111,33 @@ describe('piano sound', () => {
 
     await waitFor(() => expect(screen.getByText('Piano sound')).toBeTruthy())
     expect(loadVoice).toHaveBeenCalledTimes(1)
+
+    // From the synth fallback: Retry starts one load, and a Listen while it is pending shares it.
+    cleanup()
+    FakeAudioContext.resumes = 0
+    vi.mocked(loadVoice).mockReset()
+    vi.mocked(loadVoice).mockResolvedValueOnce({ voice: voice(), sampled: false, error: 'missing' })
+    let finishRetry: (value: { voice: PianoVoice; sampled: boolean }) => void = () => {}
+    vi.mocked(loadVoice).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRetry = resolve
+      })
+    )
+    render(<Orpheus />)
+    fireEvent.click(screen.getByRole('button', { name: 'Listen' }))
+    await waitFor(() => expect(screen.getByText(/could not be loaded/)).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+
+    FakeAudioContext.resumes = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Retry piano sounds' }))
+    // The audio resumes during the Retry click, before its first wait.
+    expect(FakeAudioContext.resumes).toBe(1)
+    await waitFor(() => expect(loadVoice).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Listen' }))
+    finishRetry({ voice: voice(), sampled: true })
+
+    await waitFor(() => expect(screen.getByText('Piano sound')).toBeTruthy())
+    expect(loadVoice).toHaveBeenCalledTimes(2)
   })
 
   it('disposes a voice loaded after unmount', async () => {

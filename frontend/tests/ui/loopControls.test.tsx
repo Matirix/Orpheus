@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { LoopControls, type LoopControlsProps } from '../../src/ui/controls/LoopControls'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { GameEngine } from '../../src/game/engine'
+import { BUILTIN_SONGS } from '../../src/songs/builtin'
 import type { Measure } from '../../src/songs/types'
 import type { PanelProps } from '../../src/ui/panels/types'
 import { songServer, stubFetch } from '../helpers/songServer'
@@ -79,7 +80,7 @@ describe('loop controls', () => {
     cleanup()
   })
 
-  it('keeps loop controls valid', () => {
+  it('keeps loop controls valid', async () => {
     // 1. Labels: repeats get " (repeat)", an empty number shows its bar position.
     const labelled = render(<LoopControls {...props()} />)
     const from = screen.getByLabelText(/From bar/i) as HTMLSelectElement
@@ -125,6 +126,7 @@ describe('loop controls', () => {
     const { unmount } = render(<LoopControls {...props({ enabled: false, onEnabled })} />)
     const loop = screen.getByRole('button', { name: 'Loop' })
     expect(loop).toHaveAttribute('aria-pressed', 'false')
+    expect(loop).toHaveClass('btn')
     fireEvent.click(loop)
     expect(onEnabled).toHaveBeenLastCalledWith(true)
     unmount()
@@ -156,6 +158,39 @@ describe('loop controls', () => {
 
     render(<LoopControls {...props({ error: 'Pick a loop' })} />)
     expect(screen.getByRole('alert')).toHaveTextContent('Pick a loop')
+    cleanup()
+
+    // 8. On the page, a new song turns the loop and speed-up off and goes back to the first bars.
+    window.localStorage.clear()
+    HTMLCanvasElement.prototype.getContext = vi.fn(
+      () => null
+    ) as unknown as HTMLCanvasElement['getContext']
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        currentTime = 0
+        destination = {}
+        resume = vi.fn(async () => {})
+      }
+    )
+    stubFetch(songServer().handle)
+    render(<Orpheus />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Loop' })).toBeEnabled())
+    fireEvent.change(screen.getByLabelText(/From bar/i), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Loop' }))
+    fireEvent.click(screen.getByLabelText(/Speed up 5%/))
+    expect(screen.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText(/Speed up 5%/)).toBeChecked()
+
+    fireEvent.change(screen.getByLabelText(/Song/i), { target: { value: 'builtin:Twinkle Twinkle' } })
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Twinkle Twinkle')
+    )
+    expect(screen.getByLabelText(/From bar/i)).toHaveValue('0')
+    const bars = BUILTIN_SONGS['Twinkle Twinkle']?.measures.length ?? 0
+    expect(screen.getByLabelText(/To bar/i)).toHaveValue(String(Math.min(3, bars - 1)))
+    expect(screen.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByLabelText(/Speed up 5%/)).not.toBeChecked()
   })
 })
 
@@ -193,15 +228,22 @@ describe('loop on the page', () => {
     render(<Orpheus />)
     await waitFor(() => expect(env.panel).toBeTruthy())
     await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+    // Wait mode first: the weak-bar loop still runs in Timed mode.
+    fireEvent.change(screen.getByLabelText(/Mode/i), { target: { value: 'wait' } })
     const startPlay = vi.spyOn(GameEngine.prototype, 'startPlay')
+    const setMode = vi.spyOn(GameEngine.prototype, 'setMode')
 
     // bar 2 of the built-in song: beats 4 to 8
     act(() => {
       env.panel?.practiseRange(4, 8)
+      // Timed mode is set before the call returns, not on a later render.
+      expect(setMode).toHaveBeenCalledWith('timed')
     })
     // audio resumes before the call returns, inside the tap
     expect(resumes).toBeGreaterThan(0)
     await waitFor(() => expect(startPlay).toHaveBeenCalledTimes(1))
+    expect(screen.getByLabelText(/Mode/i)).toHaveValue('timed')
+    setMode.mockRestore()
 
     expect(screen.getByLabelText(/From bar/i)).toHaveValue('1')
     expect(screen.getByLabelText(/To bar/i)).toHaveValue('1')
@@ -228,6 +270,33 @@ describe('loop on the page', () => {
     // the old run's stop did not switch off the new run's microphone
     expect(env.active).toBe(true)
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+
+    // The same range again: exactly one more run, and the microphone stays on.
+    const startsAfterFirst = env.starts
+    act(() => {
+      env.panel?.practiseRange(0, 4)
+    })
+    await waitFor(() => expect(startPlay).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(env.starts).toBe(startsAfterFirst + 1))
+    expect(env.active).toBe(true)
     startPlay.mockRestore()
+  })
+
+  it('ignores an invalid range during a run', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(env.panel).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(env.active).toBe(true))
+    const startsBefore = env.starts
+
+    // Past the end of the song: nothing may stop or restart the run.
+    await act(async () => {
+      env.panel?.practiseRange(0, 400)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(env.active).toBe(true)
+    expect(env.starts).toBe(startsBefore)
   })
 })

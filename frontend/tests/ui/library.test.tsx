@@ -6,14 +6,31 @@ import { library } from '../../src/songs/library'
 import { loadVoice } from '../../src/playback/sampler'
 import type { PianoVoice } from '../../src/playback/clock'
 import type { PanelProps } from '../../src/ui/panels/types'
+import { createSong } from '../../src/songs/model'
 import { json } from '../helpers/songServer'
 import { testSong } from '../helpers/song'
 
 // The panels are placeholders here; the page's props for them are what these tests check.
-const holder = vi.hoisted(() => ({ props: undefined as PanelProps | undefined }))
+const holder = vi.hoisted(() => ({
+  props: undefined as PanelProps | undefined,
+  mic: undefined as PanelProps | undefined,
+  rhythm: undefined as PanelProps | undefined,
+}))
 vi.mock('../../src/ui/panels/ResultsPanel', () => ({
   ResultsPanel: (props: PanelProps) => {
     holder.props = props
+    return null
+  },
+}))
+vi.mock('../../src/ui/panels/MicSetupPanel', () => ({
+  MicSetupPanel: (props: PanelProps) => {
+    holder.mic = props
+    return null
+  },
+}))
+vi.mock('../../src/ui/panels/RhythmPanel', () => ({
+  RhythmPanel: (props: PanelProps) => {
+    holder.rhythm = props
     return null
   },
 }))
@@ -57,9 +74,10 @@ function makeServer(rows: Row[]) {
       const match = path.match(/^\/api\/songs\/(.+)$/)
       if (match && method === 'GET') {
         const id = decodeURIComponent(match[1] ?? '')
+        // The score is read when the request arrives, so a later change does not reach it.
+        const row = server.rows.find((r) => r.id === id)
         await server.gates.get(id)
         if (server.failLoad.has(id)) return json({ detail: 'boom' }, 500)
-        const row = server.rows.find((r) => r.id === id)
         if (!row) return json({ detail: 'Song not found' }, 404)
         return json(row.body)
       }
@@ -86,6 +104,16 @@ async function pick(value: string): Promise<void> {
 
 const ALPHA = testSong([{ midi: 60, startBeat: 0, beats: 1 }], 90)
 const BETA = testSong([{ midi: 62, startBeat: 0, beats: 2 }], 100)
+// A two-hand song, so the Practise menu has hands to choose.
+const DUO = createSong({
+  source: 'musicxml',
+  bpm: 80,
+  bpmTrusted: true,
+  parts: [
+    { name: 'Right', notes: [{ midi: 64, startBeat: 1, beats: 1, hand: 'right' }] },
+    { name: 'Left', notes: [{ midi: 60, startBeat: 0, beats: 1, hand: 'left' }] },
+  ],
+})
 
 describe('song library', () => {
   let server: ReturnType<typeof makeServer>
@@ -96,8 +124,10 @@ describe('song library', () => {
       () => null
     ) as unknown as HTMLCanvasElement['getContext']
     // The library is one module-wide cache: forget songs an earlier test loaded under these ids.
-    for (const id of ['alpha', 'beta', 'broken', 'draft1']) library.invalidate(id)
+    for (const id of ['alpha', 'beta', 'broken', 'draft1', 'duo']) library.invalidate(id)
     holder.props = undefined
+    holder.mic = undefined
+    holder.rhythm = undefined
     server = makeServer([
       { id: 'alpha', title: 'Alpha', draft: false, body: ALPHA },
       { id: 'beta', title: 'Beta', draft: false, body: BETA },
@@ -162,6 +192,8 @@ describe('song library', () => {
     server.gates.set('alpha', new Promise<void>((resolve) => (release = resolve)))
     render(<Orpheus />)
     await waitFor(() => expect(songOption('Alpha')).toBeTruthy())
+    // Only the songs passed on from here on are of interest.
+    const setSong = vi.spyOn(GameEngine.prototype, 'setSong')
 
     await pick('alpha')
     expect(screen.getByText('Loading song...')).toBeTruthy()
@@ -174,6 +206,10 @@ describe('song library', () => {
     })
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Beta')
     expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled()
+    // The engine never got Alpha, and the last song it got is Beta.
+    expect(setSong.mock.calls.map(([song]) => song.bpm)).not.toContain(ALPHA.bpm)
+    expect(setSong.mock.lastCall?.[0].bpm).toBe(BETA.bpm)
+    setSong.mockRestore()
   })
 
   it('reloads a changed song safely', async () => {
@@ -183,11 +219,15 @@ describe('song library', () => {
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'))
 
     // The score changed on the server: a reload gets the new data.
+    const setSong = vi.spyOn(GameEngine.prototype, 'setSong')
     server.rows[0] = { ...server.rows[0], body: BETA } as Row
     await act(async () => {
       await holder.props?.reloadSong()
     })
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha')
+    // The engine was given the reloaded song, not the old one.
+    expect(setSong.mock.lastCall?.[0].bpm).toBe(BETA.bpm)
+    setSong.mockRestore()
 
     // The server fails: the reload rejects and the working song stays.
     server.failLoad.add('alpha')
@@ -211,6 +251,60 @@ describe('song library', () => {
       await pending
     })
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Beta')
+  })
+
+  it('keeps the newest reload', async () => {
+    render(<Orpheus />)
+    await waitFor(() => expect(songOption('Alpha')).toBeTruthy())
+    await pick('alpha')
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'))
+    const setSong = vi.spyOn(GameEngine.prototype, 'setSong')
+
+    // The first reload's response is held. Its score is the old one, read when it was asked for.
+    let release: () => void = () => {}
+    server.gates.set('alpha', new Promise<void>((resolve) => (release = resolve)))
+    let first: Promise<void> = Promise.resolve()
+    act(() => {
+      first = holder.props?.reloadSong() ?? Promise.resolve()
+    })
+    await waitFor(() =>
+      expect(server.requested.filter((r) => r === 'GET /api/songs/alpha')).toHaveLength(1)
+    )
+
+    // A second reload, after the score changed, gets the new score and finishes first.
+    server.gates.delete('alpha')
+    server.rows[0] = { ...server.rows[0], body: BETA } as Row
+    await act(async () => {
+      await holder.props?.reloadSong()
+    })
+    expect(setSong.mock.lastCall?.[0].bpm).toBe(BETA.bpm)
+
+    release()
+    await act(async () => {
+      await first
+    })
+    // The older reload's song was dropped, so the last one passed on is still the newer one.
+    expect(setSong.mock.lastCall?.[0].bpm).toBe(BETA.bpm)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha')
+    setSong.mockRestore()
+  })
+
+  it('resets practice choices after a reload', async () => {
+    server.rows.push({ id: 'duo', title: 'Duo', draft: false, body: DUO })
+    render(<Orpheus />)
+    await waitFor(() => expect(songOption('Duo')).toBeTruthy())
+    await pick('duo')
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Duo'))
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Loop' }))
+    expect(holder.props?.engine.getLoop()).not.toBeNull()
+
+    await act(async () => {
+      await holder.props?.reloadSong()
+    })
+    expect(screen.getByLabelText(/Practise/i)).toHaveValue('all')
+    expect(screen.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'false')
+    expect(holder.props?.engine.getLoop()).toBeNull()
   })
 
   it('labels draft songs', async () => {
@@ -255,9 +349,13 @@ describe('song library', () => {
     render(<Orpheus />)
     await waitFor(() => expect(songOption('Alpha')).toBeTruthy())
     expect(holder.props?.songId).toBeNull()
+    expect(holder.mic?.songId).toBeNull()
+    expect(holder.rhythm?.songId).toBeNull()
 
     await pick('alpha')
     await waitFor(() => expect(holder.props?.songId).toBe('alpha'))
+    expect(holder.mic?.songId).toBe('alpha')
+    expect(holder.rhythm?.songId).toBe('alpha')
     expect(holder.props?.song?.bpm).toBe(ALPHA.bpm)
   })
 })

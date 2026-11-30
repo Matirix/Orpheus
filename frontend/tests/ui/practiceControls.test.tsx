@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent, within, cleanup, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, within, cleanup, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
 import { GameEngine } from '../../src/game/engine'
 import { createSong } from '../../src/songs/model'
@@ -13,13 +13,19 @@ import {
 } from '../../src/ui/controls/PracticeControls'
 
 // The page tests need the microphone, the sound and the audio clock to be stand-ins.
-const { setContext } = vi.hoisted(() => ({ setContext: vi.fn() }))
+const { setContext, contextResume, hold } = vi.hoisted(() => ({
+  setContext: vi.fn(),
+  contextResume: vi.fn(async () => {}),
+  // While `on`, a detector start waits until its resolver is called.
+  hold: { on: false, resolvers: [] as Array<() => void> },
+}))
 vi.mock('tone', () => ({ setContext }))
 vi.mock('../../src/playback/sampler', () => ({ loadVoice: vi.fn() }))
 vi.mock('../../src/audio/basic-pitch-detector', () => ({
   BasicPitchDetector: class {
     preload = async () => {}
-    start = async () => {}
+    start = () =>
+      hold.on ? new Promise<void>((resolve) => hold.resolvers.push(resolve)) : Promise.resolve()
     stop = () => {}
     dispose = () => {}
     onNotes = () => () => {}
@@ -172,11 +178,14 @@ describe('practice on the page', () => {
       class {
         currentTime = 0
         destination = {}
-        resume = vi.fn(async () => {})
+        resume = contextResume
       }
     )
     vi.mocked(loadVoice).mockReset()
     setContext.mockClear()
+    contextResume.mockClear()
+    hold.on = false
+    hold.resolvers.length = 0
     serveDuet()
   })
 
@@ -201,6 +210,104 @@ describe('practice on the page', () => {
     )
     // Play still runs: the microphone part of the run is on
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+
+    // The Tone context cannot attach: Play still starts, and the notice says why.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+    cleanup()
+    setContext.mockImplementationOnce(() => {
+      throw new Error('tone broke')
+    })
+    const startPlay = vi.spyOn(GameEngine.prototype, 'startPlay')
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'play' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Playing without the other notes because their sound could not be loaded.')
+      ).toBeTruthy()
+    )
+    expect(startPlay).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    startPlay.mockRestore()
+    setContext.mockReset()
+  })
+
+  it('loads the accompaniment sound once', async () => {
+    vi.mocked(loadVoice).mockResolvedValue({
+      voice: { triggerAttackRelease: vi.fn(), releaseAll: vi.fn(), dispose: vi.fn() },
+      sampled: true,
+    })
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'play' } })
+
+    for (let round = 0; round < 2; round++) {
+      contextResume.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+      // The audio resumes inside the tap, before the first await.
+      expect(contextResume).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+    }
+    // The second Play reuses the voice, and Tone is attached to the context.
+    expect(loadVoice).toHaveBeenCalledTimes(1)
+    expect(setContext).toHaveBeenCalled()
+  })
+
+  it('does not let an old start change a new one', async () => {
+    render(<Orpheus />)
+    await openDuet()
+    hold.on = true
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(hold.resolvers).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(hold.resolvers).toHaveLength(2))
+
+    // Only the first, cancelled start finishes.
+    await act(async () => {
+      hold.resolvers[0]?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+
+    await act(async () => {
+      hold.on = false
+      hold.resolvers[1]?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  })
+
+  it('turns accompaniment off for all notes', async () => {
+    vi.mocked(loadVoice).mockResolvedValue({
+      voice: { triggerAttackRelease: vi.fn(), releaseAll: vi.fn(), dispose: vi.fn() },
+      sampled: true,
+    })
+    render(<Orpheus />)
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'play' } })
+    expect(
+      screen.getByText('Use headphones so the microphone does not hear these notes.')
+    ).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'all' } })
+    expect(
+      screen.queryByText('Use headphones so the microphone does not hear these notes.')
+    ).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy())
+    expect(loadVoice).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
   })
 
   it('cancels play while sound loads', async () => {
@@ -231,6 +338,14 @@ describe('practice on the page', () => {
     fireEvent.change(screen.getByLabelText(/Song/i), { target: { value: 'builtin:Ode to Joy' } })
     await openDuet()
     expect(screen.getByLabelText(/Practise/i)).toHaveValue('all')
+
+    // Hide chosen for a hand does not survive a new song: the next hand shows its notes again.
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    fireEvent.change(screen.getByLabelText(/Other notes/i), { target: { value: 'hide' } })
+    fireEvent.change(screen.getByLabelText(/Song/i), { target: { value: 'builtin:Ode to Joy' } })
+    await openDuet()
+    fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
+    expect(screen.getByLabelText(/Other notes/i)).toHaveDisplayValue('Show silently')
   })
 
   it('turns Play along off when Wait mode is chosen', async () => {

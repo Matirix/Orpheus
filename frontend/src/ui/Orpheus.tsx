@@ -20,7 +20,7 @@ import { PracticeControls } from './controls/PracticeControls'
 import { LoopControls } from './controls/LoopControls'
 import { TempoControls } from './controls/TempoControls'
 import type { MetronomeMode } from '../game/metronome'
-import { DEFAULT_RAMP, rangeFromMeasures } from '../game/loop'
+import { DEFAULT_RAMP, isValidLoop, rangeFromMeasures } from '../game/loop'
 import './Orpheus.css'
 
 const BUILTIN_PREFIX = 'builtin:'
@@ -165,6 +165,8 @@ export function Orpheus() {
   const playPendingRef = useRef(false)
   // Bumped on every selection. A load or import that finishes after a newer selection is ignored.
   const selectionRef = useRef(0)
+  // Bumped on every reload. Of overlapping reloads only the newest may replace the song.
+  const reloadRef = useRef(0)
   const selectedIdRef = useRef(selectedId)
   // Kind of the voice now in use, so a failed retry can keep it.
   const soundKindRef = useRef<'none' | 'piano' | 'synth'>('none')
@@ -227,6 +229,7 @@ export function Orpheus() {
   const releaseMic = useCallback(() => {
     micRunRef.current++
     playPendingRef.current = false
+    setBusy((b) => (b === REQUESTING_MIC ? '' : b))
     detectorRef.current?.then((d) => d.stop(), noop)
     engine.setInputActive(false)
     engine.setDetected(new Set())
@@ -293,6 +296,11 @@ export function Orpheus() {
       if (!option) return
       setPracticeKey(key)
       engine.setPractice(option.selection)
+      // With all notes there is no Other notes menu, so its choice goes back to showing.
+      if (key === 'all') {
+        setOtherNotesState('show')
+        engine.setOtherNotes('show')
+      }
     },
     [engine, practiceOpts]
   )
@@ -346,10 +354,14 @@ export function Orpheus() {
   const applySong = useCallback(
     (id: string, song: Song) => {
       engine.setSong(song)
+      // The engine forgets its practice choices and loop with the old score, so the controls go back too.
+      setPracticeKey('all')
+      setOtherNotesState('show')
+      resetLoopFor(song)
       setLoaded({ id, song })
       setSongLoading(false)
     },
-    [engine]
+    [engine, resetLoopFor]
   )
 
   /**
@@ -373,7 +385,6 @@ export function Orpheus() {
       library.load(id).then(
         (song) => {
           if (seq !== selectionRef.current) return
-          resetLoopFor(song)
           applySong(id, song)
         },
         (err: unknown) => {
@@ -383,7 +394,7 @@ export function Orpheus() {
         }
       )
     },
-    [applySong, engine, releaseMic, resetLoopFor]
+    [applySong, engine, releaseMic]
   )
 
   /**
@@ -394,11 +405,15 @@ export function Orpheus() {
     const id = selectedIdRef.current
     if (!id || isBuiltin(id)) return
     const seq = selectionRef.current
+    const reload = ++reloadRef.current
+    // Only the newest reload of the selected song may replace it.
+    const current = () => seq === selectionRef.current && reload === reloadRef.current
     library.invalidate(id)
     const list = await library.list()
     setEntries(list)
+    if (!current()) return
     const song = await library.load(id)
-    if (seq !== selectionRef.current) return
+    if (!current()) return
     engine.stopPlay()
     engine.stopDemo()
     releaseMic()
@@ -615,9 +630,10 @@ export function Orpheus() {
         const audio = accompany ? clock.start() : clock.resume()
         audio.catch(noop)
         // A failed sound is not a failed Play: the notes that are not played simply stay silent.
+        // The voice is loaded once: a later Play reuses it, and a load already running is shared.
         const sound = accompany
           ? audio
-              .then(() => loadSound())
+              .then(() => (clock.hasVoice() && !voiceRef.current ? undefined : loadSound()))
               .then(
                 () => true,
                 (err: unknown) => {
@@ -630,7 +646,7 @@ export function Orpheus() {
         if (run !== micRunRef.current) throw cancelledStart()
         // start() is what prompts for the microphone. It resumes its context first.
         const started = detector.start(clock.context())
-        await Promise.all([started, audio])
+        await Promise.all([started, accompany ? sound : audio])
         const soundReady = await sound
         if (run !== micRunRef.current) throw cancelledStart()
         playPendingRef.current = false
@@ -640,7 +656,8 @@ export function Orpheus() {
           setPlayNotice('Playing without the other notes because their sound could not be loaded.')
         }
       } catch (err) {
-        if (!isCancelled(err)) {
+        // A start that an older Play or Stop has overtaken must not touch the newer one.
+        if (run === micRunRef.current && !isCancelled(err)) {
           // A failed start after the microphone opened must not leave it on.
           releaseMic()
           const name = err instanceof Error ? err.name : ''
@@ -653,8 +670,10 @@ export function Orpheus() {
           setStatus((s) => ({ ...s, scoreText: `Microphone unavailable: ${reason}` }))
         }
       } finally {
-        if (run === micRunRef.current) playPendingRef.current = false
-        setBusy('')
+        if (run === micRunRef.current) {
+          playPendingRef.current = false
+          setBusy('')
+        }
       }
     },
     [clock, engine, getDetector, loadSound, otherNotes, releaseMic]
@@ -690,7 +709,7 @@ export function Orpheus() {
   const practiseRange = useCallback(
     (startBeat: number, endBeat: number) => {
       const song = loaded?.song
-      if (!song || songLoading || !(endBeat > startBeat)) return
+      if (!song || songLoading || !isValidLoop(song, { startBeat, endBeat })) return
       const measures = song.measures
       // Bars whose edges match the range; otherwise the bar holding the start and the last bar that overlaps.
       let first = measures.findIndex((m) => Math.abs(m.startBeat - startBeat) <= 1e-6)
@@ -723,12 +742,21 @@ export function Orpheus() {
     [engine, loaded, releaseMic, songLoading, startPlayRun]
   )
 
-  /** Adds a saved entry to the menu, refreshes the list, and selects it. */
+  /**
+   * Adds a saved entry to the menu, refreshes the list, and selects it. An upload
+   * only selects its song when the user has not chosen another since `seq`.
+   */
   const showSaved = useCallback(
-    async (saved: LibraryEntry) => {
+    async (saved: LibraryEntry, seq: number) => {
       setEntries((prev) => (prev.some((e) => e.id === saved.id) ? prev : [...prev, saved]))
-      await refreshList()
+      const list = await refreshList()
+      const name = list?.find((e) => e.id === saved.id)?.name ?? saved.name
+      if (seq !== selectionRef.current) {
+        setStatus((s) => ({ ...s, scoreText: `Added "${name}"` }))
+        return
+      }
       selectSong(saved.id)
+      setStatus((s) => ({ ...s, scoreText: `Loaded "${name}"` }))
     },
     [refreshList, selectSong]
   )
@@ -778,6 +806,7 @@ export function Orpheus() {
         }
         return
       }
+      const seq = selectionRef.current
       setBusy('Converting...')
       try {
         const buffer = await file.arrayBuffer()
@@ -785,9 +814,9 @@ export function Orpheus() {
         if (looksLikeScore(file.name, buffer)) {
           // Checked before saving, so a bad score is never stored. The original file is what gets saved.
           parseMusicXML(decodeMusicXML(buffer))
-          await showSaved(await library.saveScore(name, file))
+          await showSaved(await library.saveScore(name, file), seq)
         } else {
-          await showSaved(await library.saveSong(name, await parseMidi(buffer)))
+          await showSaved(await library.saveSong(name, await parseMidi(buffer)), seq)
         }
       } catch (err) {
         setStatus((s) => ({

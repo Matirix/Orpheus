@@ -109,6 +109,26 @@ describe('importing a song from YouTube', () => {
     expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Clair de Lune')
   })
 
+  it('offers a retry when an import is not listed', async () => {
+    // The server has finished the job, but the list does not show it yet.
+    listed = []
+    render(<Orpheus />)
+    fireEvent.change(screen.getByLabelText(/YouTube/i), {
+      target: { value: 'https://youtu.be/abc' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Convert' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/The import finished, but the song is not in the library yet/)).toBeTruthy()
+    )
+    expect(screen.getByLabelText(/Song/i)).not.toHaveValue('job1')
+
+    listed = [{ id: 'job1', title: 'Clair de Lune', created: null, kind: 'midi', draft: false }]
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.getByLabelText(/Song/i)).toHaveValue('job1'))
+    expect(screen.getByText('Loaded "Clair de Lune"')).toBeTruthy()
+  })
+
   it('cuts a long title on a word boundary, never mid-bracket', async () => {
     const title = 'Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)'
     const expected = 'Rick Astley - Never Gonna Give You Up (Official Video)'
