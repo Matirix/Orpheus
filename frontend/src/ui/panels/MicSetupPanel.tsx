@@ -687,8 +687,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
         if (!alive) return
         detectorRef.current = detector
         // Only the input announcement is needed before setup: it applies the saved profile.
+        // A new detector has the default settings, so the view already shows them.
         offStarted = detector.onStarted((label) => handlersRef.current?.onStarted(detector, label))
-        setView(detector.getSettings())
       },
       // The error is shown only when the player opens setup.
       () => {}
