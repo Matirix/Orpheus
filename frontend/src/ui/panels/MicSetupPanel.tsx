@@ -898,6 +898,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
       )
     }
     if ('phase' in setup) {
+      const name = setup.step
       const skip = setup.phase !== 'ended' && setup.step !== 'quiet' && setup.step !== 'soft'
       return (
         <>
@@ -915,7 +916,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, song, songI
               Continue
             </button>
           )}
-          {setup.phase !== 'ready' && (
+          {/* Timing's clicks cannot be cancelled, so a repeat would overlap them. */}
+          {setup.phase !== 'ready' && !(name === 'timing' && setup.phase === 'listening') && (
             <button type="button" className="mic__button" onClick={repeatStep}>
               Repeat step
             </button>

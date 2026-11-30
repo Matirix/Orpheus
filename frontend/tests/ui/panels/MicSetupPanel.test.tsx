@@ -611,6 +611,10 @@ describe('microphone setup panel', () => {
     // Clicks 1 and 5 are accented.
     expect(clicks.map(([, accent]) => accent)).toEqual([true, false, false, false, true, false, false, false])
 
+    // Clicks already scheduled cannot be cancelled, so Repeat is not offered while listening.
+    expect(screen.queryByRole('button', { name: 'Repeat step' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy()
+
     // Cancelling in the middle schedules no more clicks, and saves nothing.
     await tap('Cancel setup')
     act(() => {
@@ -618,6 +622,14 @@ describe('microphone setup panel', () => {
     })
     expect(harness.clock.click).toHaveBeenCalledTimes(8)
     expect(storedProfile(KEY)).toBeUndefined()
+
+    // Once Timing has ended, Repeat is offered again.
+    cleanup()
+    harness = makeHarness()
+    renderPanel()
+    await reachTiming()
+    await runTiming(null)
+    expect(screen.getByRole('button', { name: 'Repeat step' })).toBeTruthy()
   })
 
   it('applies and saves detection settings', async () => {
