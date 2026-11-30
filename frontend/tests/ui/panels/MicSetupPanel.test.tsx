@@ -605,6 +605,11 @@ describe('microphone setup panel', () => {
     expect(screen.getByText(LOST)).toBeTruthy()
     expect(harness.detector.getSettings().gate).toBe(0.0015)
     expect(harness.engine.getInputOffset()).toBe(50)
+
+    // The next Play starts the same input. The unsaved settings must still be used.
+    act(() => harness.detector.emitStarted(LABEL))
+    expect(harness.detector.getSettings().gate).toBe(0.0015)
+    expect(harness.engine.getInputOffset()).toBe(50)
   })
 
   it('announces steps without flooding the page', async () => {

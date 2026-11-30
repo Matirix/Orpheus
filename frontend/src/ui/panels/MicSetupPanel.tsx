@@ -19,6 +19,7 @@ import {
   loadInputProfile,
   removeInputProfile,
   saveInputProfile,
+  type InputProfile,
 } from '../../audio/input-profile'
 import {
   IDLE_SETUP,
@@ -268,6 +269,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
   const saveRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const flashRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const handlersRef = useRef<Handlers | null>(null)
+  /** Profiles that could not be saved. They are used until the page closes. */
+  const sessionRef = useRef(new Map<string, InputProfile>())
   /** The callbacks setup listens to, once it has started the microphone. */
   const listenOffsRef = useRef<Array<() => void> | null>(null)
 
@@ -354,6 +357,16 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     dispatch({ type: 'close' })
   }
 
+  /** Saves a profile. If storage refuses it, the profile is kept for this session and the player is told. */
+  function store(key: string, settings: DetectorSettings, offsetMs: number | null): boolean {
+    const profile: InputProfile = { settings: { ...settings }, offsetMs, savedAt: new Date().toISOString() }
+    const saved = saveInputProfile(key, profile)
+    if (saved) sessionRef.current.delete(key)
+    else sessionRef.current.set(key, profile)
+    setWarning(saved ? '' : LOST_ON_CLOSE)
+    return saved
+  }
+
   function saveSetup(): void {
     const detector = detectorRef.current
     const key = inputKeyRef.current
@@ -367,10 +380,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     engine.setInputOffset(offsetMs)
     setOffsetView(offsetMs)
     snapshotRef.current = null
-    const saved =
-      key !== null &&
-      saveInputProfile(key, { settings: { ...settings }, offsetMs, savedAt: new Date().toISOString() })
-    setWarning(saved ? '' : LOST_ON_CLOSE)
+    if (key === null) setWarning(LOST_ON_CLOSE)
+    else store(key, settings, offsetMs)
     dispatch({ type: 'close' })
   }
 
@@ -583,17 +594,13 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
       const key = `${label} @ ${detector.getDiagnostics().ctxSampleRate} Hz`
       inputKeyRef.current = key
       setInputName(key)
-      const saved = loadInputProfile(key)
+      const saved = sessionRef.current.get(key) ?? loadInputProfile(key)
       if (pendingSaveRef.current) {
         // Detection changed before an input was known: those settings belong to this input.
         pendingSaveRef.current = false
         const offsetMs = saved?.offsetMs ?? null
         engine.setInputOffset(offsetMs)
-        saveInputProfile(key, {
-          settings: detector.getSettings(),
-          offsetMs,
-          savedAt: new Date().toISOString(),
-        })
+        store(key, detector.getSettings(), offsetMs)
       } else {
         // An input with no profile uses the defaults and no timing.
         detector.setSettings(saved?.settings ?? DEFAULT_DETECTOR_SETTINGS)
@@ -733,12 +740,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     const key = inputKeyRef.current
     const detector = detectorRef.current
     if (!key || !detector) return
-    const saved = saveInputProfile(key, {
-      settings: detector.getSettings(),
-      offsetMs: engine.getInputOffset(),
-      savedAt: new Date().toISOString(),
-    })
-    setWarning(saved ? '' : LOST_ON_CLOSE)
+    store(key, detector.getSettings(), engine.getInputOffset())
   }
 
   function changeSetting(patch: Partial<DetectorSettings>): void {
@@ -766,6 +768,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
       setWarning('The saved settings could not be removed.')
       return
     }
+    sessionRef.current.delete(key)
+    setWarning('')
     detectorRef.current?.setSettings({ ...DEFAULT_DETECTOR_SETTINGS })
     engine.setInputOffset(null)
     syncView()
