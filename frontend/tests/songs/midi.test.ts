@@ -15,23 +15,38 @@ async function changingMidi(): Promise<ArrayBuffer> {
 }
 
 describe('midi parser', () => {
-  it('should quantize to 1/16 beat and have min duration 0.125', async () => {
+  it('preserves exact rounded timing', async () => {
     const { Midi } = await import('@tonejs/midi')
     const midi = new Midi()
     midi.header.setTempo(120)
+    midi.header.tempos.push({ ticks: 1920, bpm: 90 }) // tempo change at beat 4
+    midi.header.update()
+    // The file has 480 ticks per beat, so one 1/16 beat is 30 ticks.
+    expect(midi.header.ppq).toBe(480)
     const track = midi.addTrack()
-    track.addNote({
-      midi: 60,
-      ticks: 5,
-      durationTicks: 3,
-    })
-    const buf = midi.toArray()
-    const song = await parseMidi(buf.buffer)
-    expect(song.parts.length).toBe(1)
-    if (song.parts[0]) {
-      expect(song.parts[0].notes[0]?.startBeat).toBeDefined()
-      expect(song.parts[0].notes[0]?.beats).toBeGreaterThanOrEqual(0.125)
-    }
+    // Each note's start and length are rounded to the nearest 1/16 beat (halves round up).
+    track.addNote({ midi: 60, ticks: 960, durationTicks: 240 }) // on the grid: 2, 0.5
+    track.addNote({ midi: 61, ticks: 1080, durationTicks: 360 }) // on the grid: 2.25, 0.75
+    track.addNote({ midi: 62, ticks: 1450, durationTicks: 370 }) // 3.0208 -> 3; 0.7708 -> 0.75
+    track.addNote({ midi: 63, ticks: 1945, durationTicks: 400 }) // 4.0521 -> 4.0625; 0.8333 -> 0.8125
+    track.addNote({ midi: 64, ticks: 2415, durationTicks: 75 }) // 5.03125 is halfway -> 5.0625; 5/32 -> 3/16
+    track.addNote({ midi: 65, ticks: 2880, durationTicks: 1 }) // 6; a 1-tick note takes the 0.125 minimum
+    track.addNote({ midi: 66, ticks: 3840, durationTicks: 480 }) // 8, one beat, after the tempo change
+
+    const song = await parseMidi(midi.toArray().slice().buffer)
+
+    expect(song.parts).toHaveLength(1)
+    expect(song.tempos.map((t) => t.beat)).toEqual([0, 4])
+    expect(song.parts[0]?.notes.map(({ midi, startBeat, beats }) => ({ midi, startBeat, beats })))
+      .toEqual([
+        { midi: 60, startBeat: 2, beats: 0.5 },
+        { midi: 61, startBeat: 2.25, beats: 0.75 },
+        { midi: 62, startBeat: 3, beats: 0.75 },
+        { midi: 63, startBeat: 4.0625, beats: 0.8125 },
+        { midi: 64, startBeat: 5.0625, beats: 0.1875 },
+        { midi: 65, startBeat: 6, beats: 0.125 },
+        { midi: 66, startBeat: 8, beats: 1 },
+      ])
   })
 
   it('keeps meter and tempo changes in quarter-note beats', async () => {
