@@ -99,7 +99,10 @@ describe('local links', () => {
 describe('manual checks', () => {
   it('keeps manual checks incomplete', () => {
     const numbers = new Set<number>()
-    for (const m of MANUAL.matchAll(/<!--\s*item:([\d\s]+?)\s*-->/g)) {
+    const checklist = MANUAL.split(/^## Legacy parity/m)[0] ?? ''
+    // A marker counts only if its section has a check box before the next marker or heading.
+    for (const m of checklist.matchAll(/<!--\s*item:([\d\s]+?)\s*-->([\s\S]*?)(?=<!--\s*item:|^#{1,6}\s|$(?![\s\S]))/gm)) {
+      if (!/^\s*[-*]\s+\[ \]/m.test(m[2] ?? '')) continue
       for (const n of (m[1] ?? '').trim().split(/\s+/)) numbers.add(Number(n))
     }
     const missing: number[] = []
