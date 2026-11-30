@@ -422,7 +422,9 @@ if (JSON_ONLY) {
   log(`Total skipped audio: ${skipped.toFixed(2)} s`)
   log(`\n${summary.note}`)
   for (const problem of problems) warn(`  FAIL ${problem}`)
-  for (const issue of KNOWN_ISSUES) log(`\nKnown issue (still failing as recorded): ${issue.message}`)
+  for (const r of scenarioResults.filter((r) => r.known)) {
+    log(`\nKnown issue (still failing as recorded): ${knownIssueOf(r).message}`)
+  }
   if (failures === 0) log(`replay: PASS (${knownCount} known issue(s) still failing as recorded)`)
   else warn(`replay: FAIL (${failures} failed run(s) or check(s))`)
 }
