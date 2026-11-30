@@ -3,12 +3,18 @@ import { EMPTY_DIAGNOSTICS, type Diagnostics } from '../audio/detector'
 import { KeyboardRenderer } from '../render/keyboard'
 import { StaffRenderer } from '../render/staff'
 import { FallingRenderer } from '../render/falling'
-import { FALLING_HEIGHT, noteName } from '../render/layout'
+import {
+  FALLING_HEIGHT,
+  FULL_RANGE,
+  noteName,
+  songKeyRange,
+  type KeyRange,
+} from '../render/layout'
 import type { AudioClock } from '../playback/clock'
 import { midiToFrequency } from '../playback/clock'
 import type { ScoreNoteState, ScoreView } from '../render/score-view'
 import type { Hand, Song } from '../songs/types'
-import { meterBeats, songEndBeat } from '../songs/model'
+import { songEndBeat } from '../songs/model'
 import { SongClock } from './clock'
 import {
   HIT_WINDOW_S,
@@ -212,7 +218,6 @@ export class GameEngine {
   private bpm = 120
   private originalBpm = 120
   private percent = 100
-  private barBeats = 4
   private loop: LoopRange | null = null
   private rampSettings: LoopRamp | null = null
   private ramp: SpeedRamp | null = null
@@ -247,6 +252,18 @@ export class GameEngine {
   private lastFrameMs = Number.NaN
   private rafHandle = 0
   private mounted = false
+  /** What mount() was given, so the keys can be drawn again for a new range. Null when unmounted. */
+  private surfaces: {
+    keyboardEl: HTMLElement
+    fallingCanvas: HTMLCanvasElement
+    staffCanvas: HTMLCanvasElement
+    viewportWidth: number
+    fallingHeight: number
+  } | null = null
+  private fullKeyboard = false
+  /** The range of the song's own notes, and the range the keys were last drawn with. */
+  private songRange: KeyRange = FULL_RANGE
+  private mountedRange: KeyRange | null = null
 
   /** The score, when one is loaded. Without it the canvas staff is drawn. */
   private view: ScoreView | null = null
@@ -316,7 +333,8 @@ export class GameEngine {
     this.originalBpm = song.bpm
     this.percent = 100
     this.bpm = song.bpm
-    this.barBeats = meterBeats(song.meters[0] ?? { numerator: 4, denominator: 4 })
+    this.songRange = songKeyRange(song.parts.flatMap((p) => p.notes.map((n) => ({ m: n.midi }))))
+    this.staff.setMeasures(song.measures)
     this.practice = { kind: 'all' }
     this.otherNotes = 'show'
     this.loop = null
@@ -327,6 +345,8 @@ export class GameEngine {
     this.lastLog = null
     this.resetNotes()
     this.rebuildScore()
+    // A new song can change the keys shown, so the keyboard is drawn again only when its range changed.
+    if (this.surfaces && !sameKeyRange(this.keyRange(), this.mountedRange)) this.layoutSurfaces()
   }
 
   /** Attaches the score (or detaches it with null). The app loads the view; the engine only draws states on it. */
@@ -574,12 +594,8 @@ export class GameEngine {
     viewportWidth: number,
     fallingHeight: number = FALLING_HEIGHT
   ): void {
-    this.keyboard.mount(keyboardEl, viewportWidth)
-    const width = Math.round(this.keyboard.width)
-    // Both surfaces are measured from the keyboard, so the manuscript, the well
-    // and the keys all share one left/right edge instead of drifting apart.
-    this.falling.mount(fallingCanvas, width, fallingHeight)
-    this.staff.mount(staffCanvas, width)
+    this.surfaces = { keyboardEl, fallingCanvas, staffCanvas, viewportWidth, fallingHeight }
+    this.layoutSurfaces()
     this.mounted = true
     if (!this.rafHandle) {
       this.rafHandle = this.requestFrame(this.frame)
@@ -588,6 +604,7 @@ export class GameEngine {
 
   unmount(): void {
     this.mounted = false
+    this.surfaces = null
     if (this.rafHandle) {
       this.cancelFrame(this.rafHandle)
       this.rafHandle = 0
@@ -595,6 +612,39 @@ export class GameEngine {
     this.keyboard.unmount()
     this.falling.unmount()
     this.staff.unmount()
+  }
+
+  /** Shows every key of the piano, or only the song's range. Takes effect at once. */
+  setFullKeyboard(full: boolean): void {
+    if (full === this.fullKeyboard) return
+    this.fullKeyboard = full
+    this.layoutSurfaces()
+  }
+
+  /**
+   * Draws the keys for the current range, then sizes the well and the staff to them.
+   * Keeps the same run: a mount or a new range never starts or stops playing.
+   */
+  private layoutSurfaces(): void {
+    const s = this.surfaces
+    if (!s) return
+    const range = this.keyRange()
+    this.keyboard.mount(s.keyboardEl, s.viewportWidth, range)
+    this.mountedRange = range
+    const width = Math.round(this.keyboard.width)
+    // Both surfaces are measured from the keyboard, so the manuscript, the well
+    // and the keys all share one left/right edge instead of drifting apart.
+    this.falling.mount(s.fallingCanvas, width, s.fallingHeight)
+    this.falling.setNotes(this.shown)
+    this.staff.mount(s.staffCanvas, width)
+    this.staff.setNotes(this.shown)
+    // unmount() forgets the measures, so they are given again here.
+    this.staff.setMeasures(this.song?.measures ?? [])
+  }
+
+  /** The keys drawn: the whole piano, or the song's own range. */
+  private keyRange(): KeyRange {
+    return this.fullKeyboard ? FULL_RANGE : this.songRange
   }
 
   startPlay(): void {
@@ -732,9 +782,8 @@ export class GameEngine {
 
     this.syncScore(this.t)
     this.view?.update(this.t)
-    if (!this.view) this.staff.draw(this.shown, this.t, this.barBeats)
+    if (!this.view) this.staff.draw(this.t)
     this.falling.draw(
-      this.shown,
       this.t,
       this.keyboard.geom,
       this.laps.length > 0 || this.demoPlaying
@@ -1259,6 +1308,8 @@ export class GameEngine {
   /** Recomputes what is drawn, after the notes or the settings change. */
   private refreshShown(): void {
     this.shown = this.otherNotes === 'hide' ? this.notes.filter((n) => n.scored) : this.notes
+    this.falling.setNotes(this.shown)
+    this.staff.setNotes(this.shown)
   }
 
   /** Plays the newest lap's other notes from the current beat. Timed mode only, and only when the sound is ready. */
@@ -1405,6 +1456,10 @@ function cmpId(a: string, b: string): number {
 
 function sameList(a: readonly number[], b: readonly number[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function sameKeyRange(a: KeyRange, b: KeyRange | null): boolean {
+  return b !== null && a.low === b.low && a.high === b.high
 }
 
 function sameSet(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
