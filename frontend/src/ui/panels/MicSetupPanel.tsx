@@ -263,7 +263,8 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
   const resultsRef = useRef<Results>(EMPTY_RESULTS)
   const snapshotRef = useRef<Snapshot | null>(null)
   const interruptRef = useRef<string | null>(null)
-  const pendingSaveRef = useRef(false)
+  /** Detection changes made before any input was known, to save for the first input. */
+  const pendingRef = useRef<Partial<DetectorSettings>>({})
   const meterAtRef = useRef(0)
   const stateRef = useRef<SetupState>(setup)
   const silenceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -596,17 +597,13 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
       inputKeyRef.current = key
       setInputName(key)
       const saved = sessionRef.current.get(key) ?? loadInputProfile(key)
-      if (pendingSaveRef.current) {
-        // Detection changed before an input was known: those settings belong to this input.
-        pendingSaveRef.current = false
-        const offsetMs = saved?.offsetMs ?? null
-        engine.setInputOffset(offsetMs)
-        store(key, detector.getSettings(), offsetMs)
-      } else {
-        // An input with no profile uses the defaults and no timing.
-        detector.setSettings(saved?.settings ?? DEFAULT_DETECTOR_SETTINGS)
-        engine.setInputOffset(saved?.offsetMs ?? null)
-      }
+      // Changes made before any input was known apply over this input's saved settings.
+      const pending = pendingRef.current
+      pendingRef.current = {}
+      // An input with no profile uses the defaults and no timing.
+      detector.setSettings({ ...(saved?.settings ?? DEFAULT_DETECTOR_SETTINGS), ...pending })
+      engine.setInputOffset(saved?.offsetMs ?? null)
+      if (Object.keys(pending).length > 0) store(key, detector.getSettings(), engine.getInputOffset())
       // Setup's own start: the profile just loaded is what Cancel and Skip return to.
       if (micRef.current === 'starting') {
         snapshotRef.current = { settings: detector.getSettings(), offsetMs: engine.getInputOffset() }
@@ -760,7 +757,7 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
     setView(detector.getSettings())
     if (active) return
     if (!inputKeyRef.current) {
-      pendingSaveRef.current = true
+      pendingRef.current = { ...pendingRef.current, ...patch }
       return
     }
     if (saveRef.current !== null) clearTimeout(saveRef.current)

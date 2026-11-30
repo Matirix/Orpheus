@@ -595,6 +595,21 @@ describe('microphone setup panel', () => {
     cleanup()
     expect(writes).toHaveBeenCalledTimes(1)
     expect(storedProfile(KEY)?.settings.gate).toBe(0.004)
+
+    // One slider moved before the mic starts: the saved profile keeps its other values.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile(KEY, { gate: 0.006, speed: 'accurate' }, 120)
+    renderPanel()
+    await act(async () => {})
+    fireEvent.change(screen.getByLabelText('Note sensitivity'), { target: { value: '0.65' } })
+    act(() => harness.detector.emitStarted(LABEL))
+    expect(storedProfile(KEY)).toMatchObject({
+      offsetMs: 120,
+      settings: { onsetThreshold: 0.65, gate: 0.006, speed: 'accurate', frameThreshold: 0.3 },
+    })
+    expect(harness.detector.getSettings()).toMatchObject({ onsetThreshold: 0.65, gate: 0.006, speed: 'accurate' })
   })
 
   it('keeps reset and forget separate', async () => {
