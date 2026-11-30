@@ -9,7 +9,7 @@ import {
   type Unsubscribe,
 } from './detector'
 import type { DetectionProgress, NoteOnEvent } from './events'
-import { EDGE_LAG_FRAMES, OVERLAP_S, OnsetTracker } from './onset-tracker'
+import { EDGE_LAG_FRAMES, OVERLAP_S, OnsetTracker, needsPass } from './onset-tracker'
 import {
   MODEL_FRAMES,
   MODEL_LOW_MIDI,
@@ -415,7 +415,7 @@ export class BasicPitchDetector implements NoteDetector {
       this.schedule(capture, IDLE_MS)
       return
     }
-    if (!(capture.lastLoud > capture.watermark + TOLERANCE_S)) {
+    if (!needsPass(capture.lastLoud, capture.watermark)) {
       // Every loud batch is final, so the audio up to the snapshot's end is silence.
       if (!capture.silent) {
         capture.silent = true

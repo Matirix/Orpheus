@@ -15,6 +15,12 @@ export const LEFT_GUARD_FRAMES = 15
 export const EDGE_LAG_FRAMES = { fast: 2, balanced: 4, accurate: 8 } as const // each value [tune] +/- 1
 
 const TOLERANCE_S = 1e-6
+
+/** True while there is loud audio that the tracker has not finalized. */
+export function needsPass(lastLoud: number, finalizedUntil: number): boolean {
+  return lastLoud > finalizedUntil + TOLERANCE_S
+}
+
 /** Recent event times are kept for this long behind the watermark. */
 const RECENT_S = 1
 

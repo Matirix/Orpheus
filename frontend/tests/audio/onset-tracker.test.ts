@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   DEDUPE_S,
   OnsetTracker,
+  needsPass,
   type OnsetWindow,
 } from '../../src/audio/onset-tracker'
 import {
@@ -57,6 +58,17 @@ function seeded(seed: number): () => number {
     return s / 4294967296
   }
 }
+
+describe('needsPass', () => {
+  it('needs a pass only for unfinalized loud audio', () => {
+    // Never loud: nothing to analyse.
+    expect(needsPass(-Infinity, 0)).toBe(false)
+    // Loud audio that is already final.
+    expect(needsPass(1, 1)).toBe(false)
+    // Loud audio past the watermark, beyond the tolerance.
+    expect(needsPass(1.01, 1)).toBe(true)
+  })
+})
 
 describe('OnsetTracker', () => {
   it('turns a peak into one timestamped event', () => {
