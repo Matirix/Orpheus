@@ -76,6 +76,8 @@ vi.mock('../../src/playback/sampler', () => ({
 }))
 
 const VIEW_KEY = 'orpheus.view.v1'
+const AUTO_LOCK =
+  'The screen may turn off while you play. You can change Auto-Lock in iPad Settings.'
 const FULL_KEY = 'orpheus.fullKeyboard.v1'
 
 function keyCount(container: HTMLElement): number {
@@ -238,6 +240,19 @@ describe('iPad layout', () => {
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
     // Play still starts, so the button now stops it.
     expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.getByText(AUTO_LOCK)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(screen.queryByText(AUTO_LOCK)).toBeNull())
+  })
+
+  it('warns about Auto-Lock when the browser has no Wake Lock', async () => {
+    stubAudio()
+    Reflect.deleteProperty(navigator, 'wakeLock')
+    render(<Orpheus />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    expect(await screen.findByText(AUTO_LOCK)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(screen.queryByText(AUTO_LOCK)).toBeNull())
   })
 
   it('keeps a stable song range', async () => {
