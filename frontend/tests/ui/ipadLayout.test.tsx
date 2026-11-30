@@ -169,6 +169,16 @@ describe('iPad layout', () => {
     await waitFor(() => expect(micSetup.running.at(-1)).toBe(true))
   })
 
+  it('keeps microphone setup mounted in every layout state', async () => {
+    render(<Orpheus />)
+    const view = screen.getByLabelText('View')
+    for (const choice of ['score', 'falling', 'both']) {
+      fireEvent.change(view, { target: { value: choice } })
+    }
+    expect(micSetup.mounts).toBe(1)
+    expect(micSetup.unmounts).toBe(0)
+  })
+
   it('keeps the page usable when Wake Lock fails', async () => {
     stubAudio()
     const request = vi.fn(async () => {
