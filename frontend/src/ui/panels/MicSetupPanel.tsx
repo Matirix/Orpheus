@@ -103,7 +103,10 @@ interface StepRun {
   clicks: number[]
 }
 
-/** What setup must put back if it is cancelled. Taken once per setup, before any change. */
+/**
+ * What setup must put back if it is cancelled. Taken when setup opens, and again when
+ * setup's own start loads the input's profile, since that is the value to return to.
+ */
 interface Snapshot {
   readonly settings: DetectorSettings
   readonly offsetMs: number | null
@@ -595,6 +598,10 @@ export function MicSetupPanel({ engine, clock, getDetector, running, songId }: P
         // An input with no profile uses the defaults and no timing.
         detector.setSettings(saved?.settings ?? DEFAULT_DETECTOR_SETTINGS)
         engine.setInputOffset(saved?.offsetMs ?? null)
+      }
+      // Setup's own start: the profile just loaded is what Cancel and Skip return to.
+      if (micRef.current === 'starting') {
+        snapshotRef.current = { settings: detector.getSettings(), offsetMs: engine.getInputOffset() }
       }
       syncView()
       // Setup owns the microphone, so this start is Play taking it over.

@@ -385,6 +385,54 @@ describe('microphone setup panel', () => {
       })
       expect(harness.engine.getInputOffset(), row.name).toBe(row.saved)
     }
+
+    // Setup opened before any input started. The profile Setup loads at its own start
+    // is the one it must keep, not the defaults it had when it opened.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile(KEY, { gate: 0.006 }, 120)
+    renderPanel()
+    await act(async () => {})
+    await reachTiming()
+    await tap('Skip')
+    await tap('Save setup')
+    expect(storedProfile(KEY)).toMatchObject({ offsetMs: 120, settings: { gate: 0.0015 } })
+    expect(harness.engine.getInputOffset()).toBe(120)
+
+    // Cancel after Quiet restores the saved gate and timing, not the defaults.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile(KEY, { gate: 0.006 }, 120)
+    renderPanel()
+    await act(async () => {})
+    await tap('Set up microphone')
+    await tap('Start step')
+    await tap('Cancel setup')
+    expect(harness.detector.getSettings().gate).toBe(0.006)
+    expect(harness.engine.getInputOffset()).toBe(120)
+    // A slider move after cancelling must not overwrite the saved profile.
+    fireEvent.change(screen.getByLabelText('Key-light sensitivity'), { target: { value: '0.35' } })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(storedProfile(KEY)).toMatchObject({ offsetMs: 120, settings: { gate: 0.006 } })
+
+    // The previous input's timing must not be saved for this one.
+    cleanup()
+    window.localStorage.clear()
+    harness = makeHarness()
+    seedProfile('Other @ 48000 Hz', {}, 200)
+    renderPanel()
+    await act(async () => {})
+    act(() => harness.detector.emitStarted('Other'))
+    expect(harness.engine.getInputOffset()).toBe(200)
+    await reachTiming()
+    await tap('Skip')
+    await tap('Save setup')
+    expect(storedProfile(KEY)).toMatchObject({ offsetMs: null })
+    expect(harness.engine.getInputOffset()).toBeNull()
   })
 
   it.each([
