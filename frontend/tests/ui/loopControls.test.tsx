@@ -7,6 +7,7 @@ import { BUILTIN_SONGS } from '../../src/songs/builtin'
 import type { Measure } from '../../src/songs/types'
 import type { PanelProps } from '../../src/ui/panels/types'
 import { songServer, stubFetch } from '../helpers/songServer'
+import { library } from '../../src/songs/library'
 
 // The page tests need the microphone, the sound and the clock to be stand-ins.
 // The detector fake records every start and stop, so a test can count what the page did to the mic.
@@ -38,6 +39,29 @@ vi.mock('../../src/audio/basic-pitch-detector', () => ({
     getDiagnostics = () => ({})
   },
 }))
+vi.mock('../../src/songs/musicxml', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/songs/musicxml')>()
+  const { createSong } = await import('../../src/songs/model')
+  return {
+    ...real,
+    // Notes on beats 0 and 8 only: bar 2 (beats 4 to 8) has nothing to score.
+    parseMusicXML: () =>
+      createSong({
+        source: 'musicxml',
+        bpm: 120,
+        bpmTrusted: true,
+        parts: [
+          {
+            name: 'Piano',
+            notes: [
+              { midi: 60, startBeat: 0, beats: 1 },
+              { midi: 62, startBeat: 8, beats: 1 },
+            ],
+          },
+        ],
+      }),
+  }
+})
 vi.mock('tone', () => ({ setContext: vi.fn() }))
 vi.mock('../../src/playback/sampler', () => ({
   loadVoice: vi.fn(async () => ({
@@ -299,4 +323,30 @@ describe('loop on the page', () => {
     expect(env.active).toBe(true)
     expect(env.starts).toBe(startsBefore)
   })
+
+  it('releases the microphone when a practised loop has nothing to score', async () => {
+    const server = songServer()
+    stubFetch(server.handle)
+    library.invalidate('song1')
+    await server.handle('/api/scores?title=Sparse', { method: 'POST', body: '<score-partwise/>' })
+    render(<Orpheus />)
+    await waitFor(() => expect(env.panel).toBeTruthy())
+    await waitFor(() => {
+      const option = Array.from(
+        (screen.getByLabelText(/Song/i) as HTMLSelectElement).options
+      ).find((o) => o.textContent === 'Sparse')
+      if (!option) throw new Error('Sparse is not listed yet')
+      fireEvent.change(screen.getByLabelText(/Song/i), { target: { value: option.value } })
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+
+    // Bar 2 has no notes, so the loop starts no run.
+    act(() => {
+      env.panel?.practiseRange(4, 8)
+    })
+    await waitFor(() => expect(screen.getByText('No notes to play.')).toBeTruthy())
+    await waitFor(() => expect(env.active).toBe(false))
+    expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled()
+  })
+
 })

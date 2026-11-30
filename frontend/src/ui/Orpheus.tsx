@@ -849,6 +849,11 @@ export function Orpheus() {
         playPendingRef.current = false
         engine.setInputActive(true)
         engine.startPlay()
+        // startPlay() starts no run when nothing in the range can be scored; the microphone must not stay open.
+        if (!engine.getStatus().playRunning) {
+          releaseMic()
+          return
+        }
         if (accompany && !soundReady) {
           setPlayNotice('Playing without the other notes because their sound could not be loaded.')
         }
