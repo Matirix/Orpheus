@@ -90,8 +90,10 @@ interface Lap {
   earlyS: number
   /** Timed laps: the audio time endBeat is reached. */
   endTime: number | null
-  /** Timed laps: expected time of the last scored note, for the count-in window. */
-  lastExpected: number
+  /** Timed laps: the start beat of the last scored note. */
+  lastBeat: number
+  /** Timed laps: when the previous lap's last scored note is expected, for the count-in window. */
+  prevLastTime: number | null
   /** Newest event routed here, for the next Wait lap. */
   lastEventTime: number
   heard: boolean
@@ -393,7 +395,7 @@ export class GameEngine {
       lap.clock.setRate(now, this.bps())
       if (lap.judge instanceof TimedJudge) lap.judge.retime((beat) => lap.clock.timeOf(beat))
       lap.endTime = lap.clock.timeOf(lap.endBeat)
-      const open = lap.clock.timeOf(lap.firstBeat) - HIT_WINDOW_S
+      const open = openTimeOf(lap)
       // A lap that has heard an event keeps its window, so no earlier strike is taken as its own.
       lap.openTime = lap.heard ? Math.max(lap.openTime, open) : open
       this.metronome.reset(lap.clock.beatAt(now), true)
@@ -452,6 +454,8 @@ export class GameEngine {
   /** Scores one note-on event. Times are audio seconds; the event may arrive late. */
   handleEvent(event: NoteOnEvent): void {
     if (this.laps.length === 0) return
+    // A lap that is due must exist before the event is routed, even if no frame has run since.
+    this.createDueLaps(this.clock.now())
     const offset = event.source === 'keyboard' ? 0 : this.offsetSeconds()
     const corrected: NoteOnEvent = { ...event, time: event.time - offset }
     const lap = this.routeLap(corrected.time)
@@ -910,13 +914,15 @@ export class GameEngine {
       startBeat: n.s,
       expectedTime: clock.timeOf(n.s),
     }))
-    const firstTime = clock.timeOf(first.s)
-    const lastTime = clock.timeOf(judged[judged.length - 1]?.s ?? first.s)
-    let openTime = firstTime - HIT_WINDOW_S
-    // A short count-in would let this lap's window reach back into the last one, so split the gap.
-    if (prev && countIn / this.bps() < MIN_COUNT_IN_S) {
-      openTime = (prev.lastExpected + firstTime) / 2
-    }
+    const lastBeat = judged[judged.length - 1]?.s ?? first.s
+    const prevLastTime = prev ? prev.clock.timeOf(prev.lastBeat) : null
+    const openTime = openTimeOf({
+      clock,
+      startBeat,
+      countInBeats: countIn,
+      firstBeat: first.s,
+      prevLastTime,
+    })
     return {
       index,
       mode: 'timed',
@@ -931,7 +937,8 @@ export class GameEngine {
       openTime,
       earlyS: 0,
       endTime: clock.timeOf(endBeat),
-      lastExpected: lastTime,
+      lastBeat,
+      prevLastTime,
       lastEventTime: -Infinity,
       heard: false,
       totalNotes: judged.length,
@@ -972,7 +979,8 @@ export class GameEngine {
       // so a double detection of the completing strike cannot count.
       earlyS: index === 0 ? WAIT_EARLY_S : 0,
       endTime: null,
-      lastExpected: 0,
+      lastBeat: first.s,
+      prevLastTime: null,
       lastEventTime: -Infinity,
       heard: false,
       totalNotes: judged.length,
@@ -1206,6 +1214,19 @@ function sameRange(a: LoopRange | null, b: LoopRange | null): boolean {
 function sameRamp(a: LoopRamp | null, b: LoopRamp | null): boolean {
   if (a === null || b === null) return a === b
   return a.cleanLaps === b.cleanLaps && a.stepPercent === b.stepPercent && a.maxPercent === b.maxPercent
+}
+
+/**
+ * When a timed lap's window opens. A count-in shorter than MIN_COUNT_IN_S splits the gap
+ * between this lap's first note and the previous lap's last one, so the windows stay apart.
+ */
+function openTimeOf(
+  lap: Pick<Lap, 'clock' | 'startBeat' | 'countInBeats' | 'firstBeat' | 'prevLastTime'>
+): number {
+  const first = lap.clock.timeOf(lap.firstBeat)
+  const countIn = lap.clock.timeOf(lap.startBeat) - lap.clock.timeOf(lap.startBeat - lap.countInBeats)
+  if (lap.prevLastTime !== null && countIn < MIN_COUNT_IN_S) return (lap.prevLastTime + first) / 2
+  return first - HIT_WINDOW_S
 }
 
 function cmpId(a: string, b: string): number {

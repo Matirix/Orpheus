@@ -268,6 +268,26 @@ describe('loops', () => {
     expect(engine.getStatus().scoreText).toBe('Finished')
   })
 
+  it('creates the next lap before routing an event', () => {
+    // Lap 1 starts at 4 s, and its note is at 6 s. The frame before the strike is at 3.9 s,
+    // so the lap is only created when the event arrives.
+    const notes = [{ midi: 60, startBeat: 0, beats: 1 }]
+    const song = songOf(notes)
+    const { clock, driver, engine } = setup(notes)
+    engine.setLoop(loopOf(song, 0, 0))
+    engine.setInputActive(true)
+    engine.startPlay()
+    at(2, clock, driver)
+    engine.handleEvent(strike(60, 2))
+    at(3.9, clock, driver)
+    clock.time = 6.1
+    engine.handleEvent(strike(60, 6.0))
+    expect(engine.getRunLog()?.entries.map((e) => [e.verdict, e.lap])).toEqual([
+      ['hit', 0],
+      ['hit', 1],
+    ])
+  })
+
   it('keeps feedback and expected notes in the right lap', () => {
     // beat 3.6 is at 3.8 s; lap 1 starts at 4.0 s, so its window reaches back to lap 0's last note
     const notes = [

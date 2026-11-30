@@ -79,6 +79,17 @@ function laps(engine: GameEngine): LapView[] {
   return (engine as unknown as { laps: LapView[] }).laps
 }
 
+/** A 2/4 song: a one-bar count-in is two beats, which the short-count-in rule needs. */
+function twoFourOf(notes: SimpleNote[], bpm: number): Song {
+  return createSong({
+    source: 'midi',
+    bpm,
+    bpmTrusted: true,
+    meters: [{ beat: 0, numerator: 2, denominator: 4 }],
+    parts: [{ name: 'Melody', notes }],
+  })
+}
+
 const NOTES: SimpleNote[] = [
   { midi: 60, startBeat: 0, beats: 1 },
   { midi: 62, startBeat: 1, beats: 1 },
@@ -216,6 +227,48 @@ describe('practice speed', () => {
       clock.played.filter((p) => Math.abs(p.freq - midiToFrequency(midi)) < 1e-6).length
     expect(count(64)).toBe(1)
     expect(count(66)).toBe(1)
+  })
+
+  it('uses the new speed for the next lap\'s window', () => {
+    // 2/4 at 240 BPM: 16 one-beat notes. Lap 0 starts at 50%, then 100% at 1 s, so it ends at 5 s,
+    // and lap 1's first note is at 5.5 s. A strike there must count in lap 1.
+    const notes: SimpleNote[] = Array.from({ length: 16 }, (_, i) => ({
+      midi: 60 + i,
+      startBeat: i,
+      beats: 1,
+    }))
+    const song = twoFourOf(notes, 240)
+    const { clock, driver, engine } = setup(song)
+    const range = rangeFromMeasures(song, 0, 7)
+    if (!range) throw new Error('bad range')
+    engine.setLoop(range)
+    engine.setSpeed(50)
+    engine.setInputActive(true)
+    engine.startPlay()
+    at(1.0, clock, driver)
+    engine.setSpeed(100)
+    at(5.01, clock, driver)
+    at(5.5, clock, driver)
+    engine.handleEvent({ midi: 60, time: 5.5, confidence: 0.9, source: 'mic', provisional: false })
+    expect(engine.getRunLog()?.entries.map((e) => [e.verdict, e.lap])).toEqual([['hit', 1]])
+  })
+
+  it('keeps the midpoint when speed changes in a short count-in', () => {
+    // 2/4 at 240 BPM: a count-in is 0.5 s, so a lap's window splits the gap to the last lap.
+    const notes: SimpleNote[] = [0, 1, 2, 3].map((b) => ({ midi: 60, startBeat: b, beats: 1 }))
+    const song = twoFourOf(notes, 240)
+    const { clock, driver, engine } = setup(song)
+    const range = rangeFromMeasures(song, 0, 1)
+    if (!range) throw new Error('bad range')
+    engine.setLoop(range)
+    engine.startPlay()
+    at(1.51, clock, driver) // lap 1 starts at 1.5 s; its first note is at 2.0 s
+    const open = () => (engine as unknown as { laps: { openTime: number }[] }).laps.at(-1)?.openTime
+    // lap 0's last note is at 1.25 s, so the window opens at the midpoint, 1.625 s
+    expect(open()).toBeCloseTo(1.625, 3)
+    engine.setSpeed(99)
+    expect(open()).toBeGreaterThan(1.62)
+    expect(open()).toBeLessThan(1.64)
   })
 
   it('separates manual and automatic speed changes', () => {
