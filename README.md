@@ -7,7 +7,7 @@ A browser-based piano practice app. It listens to you play through the microphon
 **Listening and detection**
 - Real-time note and chord detection from the microphone using Spotify's Basic Pitch (runs in the browser)
 - Each detected note is stored with the audio time it was played, so timing does not depend on when the detector ran
-- Optional provisional feedback: when the audio runs at 48 kHz or lower, notes you are expected to play are lit before they are confirmed. Provisional notes never score. Above 48 kHz the feature is off and the console logs one warning.
+- Optional provisional feedback: when the audio runs at 48 kHz or lower, notes you are expected to play are lit before they are confirmed. Provisional notes never score. Above 48 kHz the feature is off. If it cannot start at a supported rate, the console logs one warning and normal detection continues.
 - Detected notes light up on a full 88-key on-screen piano (A0 to C8)
 - Adjustable frame threshold, silence gate, and a speed/accuracy setting for detection
 - Mic setup panel: check that the microphone is picked up and adjust note and key-light sensitivity before you play
@@ -29,7 +29,7 @@ A browser-based piano practice app. It listens to you play through the microphon
 - Upload MIDI files (`.mid`, `.midi`) or uncompressed MusicXML (`.musicxml`, `.xml`)
 - **Upload audio:** a `.wav` or `.mp3` goes up to the server and comes back
   transcribed into a MIDI song, the same way a YouTube link does
-- Draft scores: a rhythm the app generated from a recording is marked as a draft until you check it
+- Draft scores: a score generated from a recording is marked as a draft, and stays marked after you save corrections.
 - Rhythm panel: correct the tempo factor, downbeat, meter, grid and hands of a song, then save or undo
 - Pick a single part or track (for example, right hand only)
 - Uploaded songs are stored under `work/` on the server, so the song list is the same after a restart
@@ -122,7 +122,7 @@ attachment, or drop it into iCloud/Drive and open it in Files — same profile.
 
 **Using it on an iPad**
 
-- Play and Listen need the HTTPS address and microphone permission. Open the app from the second QR code.
+- Play needs the HTTPS address and microphone permission. Listen does not use the microphone. Open the app from the second QR code.
 - Use the mic setup panel before a session to check the input and the level. The note and key-light sensitivity controls are there too.
 - Use headphones when the metronome click or the accompaniment is on. Otherwise the microphone hears the sound and may detect it as notes.
 - Wake Lock keeps the screen on while you play, where the browser allows it. If the browser does not support it, or refuses it, the screen can dim or lock during a long piece. Set Auto-Lock to a longer time in Settings, and keep the app open in front.

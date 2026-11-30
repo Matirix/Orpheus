@@ -192,16 +192,18 @@ exactly like a YouTube conversion.
 ## Song library
 
 `work/` is the library. `backend/app/songs.py` lists every folder that holds a payload —
-`out.mid` from a conversion, `song.json` from a song the browser parsed — and serves it
-from `GET /api/songs` and `GET /api/songs/{id}`, so the menu is the same on every start
-and nothing about a song depends on the browser.
+`score.musicxml` from an uploaded score, `out.mid` from a conversion or upload, or
+`song.json` from a song the browser parsed — and serves it from `GET /api/songs` and
+`GET /api/songs/{id}`, so the menu is the same on every start and nothing about a song
+depends on the browser.
 
 - `frontend/src/songs/library.ts` is the only caller: `list()` fetches the rows,
-  `load()` reads the bytes and parses them (MIDI through `parseMidi`, a stored song as it
-  was saved), `save()` posts one.
-- Saving is keyed by name, so the same title resolves to one folder instead of stacking
-  up copies — and a transcription owns its folder: an upload stored under the same name
-  leaves the MIDI alone rather than replacing it with something lossier.
+  `load()` reads the bytes and parses them (MusicXML through `parseMusicXML`, MIDI through
+  `parseMidi`, a stored song as it was saved), `save()` posts one.
+- Saving is keyed by name, so the same title resolves to one upload folder instead of
+  stacking up copies. A transcription's folder (one with `out.mid`) is never written to:
+  an upload with the same title as a transcription goes to a new folder of its own
+  (C-03 and C-04; `_folder_for_title` and `_save` in `backend/app/songs.py`).
 - Titles go through `songName()` on the way in, so a long YouTube title and the menu
   entry are the same string whether they are read at conversion time or on the next
   launch.
@@ -260,7 +262,7 @@ and nothing about a song depends on the browser.
   1.99 s at 22.05 kHz. The WebGL backend has not been measured on the target iPad or on a
   GPU machine, so the pass rate on those is unknown.
 - **Draft rhythms** come from a beat tracker and a quantiser. They need checking
-  (`draft: true` in `song.json` until you save corrections).
+  (`"draft": true` in `job.json`; saving corrections keeps it).
 - **Notation:** D.C., D.S. and coda jumps are not played (`jumps-ignored` warning in
   `frontend/src/songs/musicxml.ts`). Compressed `.mxl` files are not accepted.
 - **Older saved songs** have no `score.musicxml` notation; the simple staff is used until
@@ -301,14 +303,17 @@ and nothing about a song depends on the browser.
 
 ### Performances, beats and scores
 - `out.mid` is the raw performance and is never changed.
-- `rhythm.json` holds the beats, meter, and the corrections you chose
-  (`backend/app/rhythm/service.py`).
+- `rhythm.json` holds `version`, `source`, `beats`, `downbeats` and `corrections`
+  (`save_analysis` in `backend/app/rhythm/service.py`). A meter is stored only as a
+  correction; the app does not store a detected meter.
 - `score.musicxml` is rebuilt from `out.mid` and `rhythm.json`. There is no separate score
   file.
 - A song folder holds `out.mid` (from a conversion or upload), `rhythm.json` (analysis),
   `score.musicxml` (the score), `song.json` (a song the browser parsed) and `job.json`
-  (the job's id, status, title, model and link). `backend/app/songs.py` lists every folder that
-  holds `out.mid` or `song.json`. `job.json` is only a record of the job.
+  (the job's id, status, title, model, link and draft flag). `backend/app/songs.py` lists
+  every folder that holds `score.musicxml`, `out.mid` or `song.json`. The read order is
+  `score.musicxml`, then `out.mid`, then `song.json` (`PAYLOADS` in `backend/app/store.py`).
+  `job.json` is only a record of the job.
 - Practice notes are derived in the browser from the MusicXML
   (`frontend/src/songs/musicxml.ts`). Repeats are unrolled in `frontend/src/songs/repeats.ts`,
   and a tied note is one practice note that keeps all its symbols.
@@ -318,10 +323,13 @@ and nothing about a song depends on the browser.
   `frontend/tests/render/drawing.test.ts`). This was an earlier gap, now fixed.
 
 ### Server limits and data protection
-- Request limits: `POST /api/scores` and the other JSON endpoints return `429` when too
-  many jobs are running and `507` when the disk is full (`backend/app/main.py`,
-  `backend/app/rhythm/api.py`). JSON that is nested too deeply returns `400`.
-- Origin rule: a request from another website gets `403` (`backend/app/security.py`).
+- `429` (too many active jobs) comes from `POST /api/jobs`, `POST /api/transcribe` and
+  `POST /api/songs/{id}/reanalyze`. `507` (the song could not be saved) comes from
+  `POST /api/songs`, `POST /api/scores` and `PUT /api/songs/{id}/rhythm`
+  (`backend/app/main.py`, `backend/app/rhythm/api.py`). JSON that is nested too deeply
+  returns `400`.
+- Origin rule: requests that can change data, from another website, get `403`. Reads
+  (`GET`, `HEAD`, `OPTIONS`) are not blocked (`OriginGuard` in `backend/app/security.py`).
 - File names from the query string are reduced to their basename before use as a path.
 - `scripts/host.sh` makes the certificate directory private (`chmod 700`), and the CA key
   is `600`. Anyone with `certs/ca-key.pem` can issue certificates the iPad trusts; see the
@@ -331,10 +339,16 @@ and nothing about a song depends on the browser.
 
 ### Replay tests
 The replay test (`npm run test:replay`, see `frontend/replay/README.md`) feeds labelled
-piano recordings through the real capture buffer, model and onset tracker in Chrome.
-It checks recall, counted false notes and the memory behaviour of the model. Its limits
-are in `frontend/replay/scenarios.ts`. It does not test the microphone, the live worklet
-loop, Safari or an iPad, so the manual checks in `docs/MANUAL_QA.md` are still needed.
+audio made from the Salamander samples, plus any private recordings, through the real
+capture buffer, model and onset tracker in Chrome. It checks recall, counted false notes
+and the memory behaviour of the model. Its limits are in `frontend/replay/scenarios.ts`.
+It does not test the microphone, the live worklet loop, Safari or an iPad, so the manual
+checks in `docs/MANUAL_QA.md` are still needed.
+
+The replay uses the production silence gate (`needsPass`), as C-08 in
+`specs/00-clarifications.md` approves. Its false-note limit counts by the D1 rule, which is
+provisional until the user confirms it (C-09). The software result (`REPLAY_SOFTWARE=1`) is
+the acceptance evidence on this machine (C-10). A hardware WebGL run is a user check.
 
 ## Accepted [tune] changes
 

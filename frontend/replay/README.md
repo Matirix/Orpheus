@@ -79,6 +79,10 @@ Each run prints two false-note numbers:
 This counting rule (decision D1, option A) is provisional until the user confirms it (C-09 in
 `specs/00-clarifications.md`). The raw false count is always printed.
 
+The software result (`REPLAY_SOFTWARE=1`) is the acceptance evidence on the machine it was run
+on (C-10). A hardware WebGL run is a user check. On hardware the Legato known issue may pass or
+change its count; either fails the strict known-issue check, so update `KNOWN_ISSUES` then.
+
 Why: Basic Pitch often adds harmonic "ghosts" to a real note, such as a C5 for a played
 C4, with confidence up to about 0.77. The app marks an unmatched note `unsure` when its
 confidence is below 0.7, or when it is a 12, 19 or 24 semitone ghost, and `unsure` never
