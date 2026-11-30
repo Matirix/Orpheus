@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Orpheus } from '../../src/ui/Orpheus'
+import { GameEngine } from '../../src/game/engine'
 import { songServer, stubFetch } from '../helpers/songServer'
 import { library } from '../../src/songs/library'
 import { createSong } from '../../src/songs/model'
@@ -226,6 +227,21 @@ describe('iPad layout', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
     await screen.findByRole('button', { name: 'Stop' })
     expect(busy.open).toBe(true)
+  })
+
+  it('resizes when the pixel ratio changes', () => {
+    const mount = vi.spyOn(GameEngine.prototype, 'mount')
+    render(<Orpheus />)
+    const before = mount.mock.calls.length
+    // Moving the page to a sharper screen changes only the ratio, and the canvases must follow.
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true })
+    fireEvent(window, new Event('resize'))
+    expect(mount.mock.calls.length).toBe(before + 1)
+    // Nothing changed since, so the next resize does nothing.
+    fireEvent(window, new Event('resize'))
+    expect(mount.mock.calls.length).toBe(before + 1)
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true })
+    mount.mockRestore()
   })
 
   it('keeps the page usable when Wake Lock fails', async () => {
