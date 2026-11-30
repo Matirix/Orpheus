@@ -5,6 +5,19 @@ const DEFAULT_TOLERANCE_S = 0.08
 
 type Detection = Pick<NoteOnEvent, 'midi' | 'time'>
 
+/** A time with its position in the list it came from. */
+interface Indexed {
+  readonly time: number
+  readonly index: number
+}
+
+/** One label matched to one detection. */
+export interface MatchedPair {
+  readonly expectedIndex: number
+  readonly actualIndex: number
+  readonly errorSeconds: number
+}
+
 /**
  * Matches labelled notes with detected ones. Each note is matched at most once,
  * using the most matches and then the lowest total absolute time error per pitch.
@@ -14,19 +27,9 @@ export function scoreEvents(
   actual: readonly Detection[],
   toleranceSeconds: number = DEFAULT_TOLERANCE_S
 ): ReplayMetrics {
-  const expectedByPitch = groupByPitch(expected)
-  const actualByPitch = groupByPitch(actual)
-  const errorsMs: number[] = []
-  for (const [midi, times] of expectedByPitch) {
-    const heard = actualByPitch.get(midi)
-    if (heard) {
-      for (const error of matchTimes(times, heard, toleranceSeconds)) {
-        errorsMs.push(error * 1000)
-      }
-    }
-  }
-  const matched = errorsMs.length
-  errorsMs.sort((a, b) => a - b)
+  const pairs = matchPairs(expected, actual, toleranceSeconds)
+  const errorsMs = pairs.map((pair) => pair.errorSeconds * 1000).sort((a, b) => a - b)
+  const matched = pairs.length
   return {
     expected: expected.length,
     matched,
@@ -38,14 +41,42 @@ export function scoreEvents(
   }
 }
 
-function groupByPitch(notes: readonly Detection[]): Map<number, number[]> {
-  const groups = new Map<number, number[]>()
-  for (const note of notes) {
-    const times = groups.get(note.midi) ?? []
-    times.push(note.time)
-    groups.set(note.midi, times)
+/** For each detection, whether scoreEvents matched it to a label. */
+export function matchedDetections(
+  expected: readonly LabelledNote[],
+  actual: readonly Detection[],
+  toleranceSeconds: number = DEFAULT_TOLERANCE_S
+): boolean[] {
+  const flags = actual.map(() => false)
+  for (const pair of matchPairs(expected, actual, toleranceSeconds)) {
+    flags[pair.actualIndex] = true
   }
-  for (const times of groups.values()) times.sort((a, b) => a - b)
+  return flags
+}
+
+function matchPairs(
+  expected: readonly LabelledNote[],
+  actual: readonly Detection[],
+  toleranceSeconds: number
+): MatchedPair[] {
+  const expectedByPitch = groupByPitch(expected)
+  const actualByPitch = groupByPitch(actual)
+  const pairs: MatchedPair[] = []
+  for (const [midi, labels] of expectedByPitch) {
+    const heard = actualByPitch.get(midi)
+    if (heard) pairs.push(...matchTimes(labels, heard, toleranceSeconds))
+  }
+  return pairs
+}
+
+function groupByPitch(notes: readonly Detection[]): Map<number, Indexed[]> {
+  const groups = new Map<number, Indexed[]>()
+  notes.forEach((note, index) => {
+    const times = groups.get(note.midi) ?? []
+    times.push({ time: note.time, index })
+    groups.set(note.midi, times)
+  })
+  for (const times of groups.values()) times.sort((a, b) => a.time - b.time)
   return groups
 }
 
@@ -61,18 +92,22 @@ function percentile(sorted: readonly number[], p: number): number | null {
 }
 
 /**
- * Absolute errors of the best matching between two sorted lists of times.
+ * Best matching between two sorted lists of times, as pairs of original indexes.
  * Sorting the whole pitch into blocks separated by more than two tolerances is
  * exact, because no pair can cross such a gap. Each block then uses dynamic
  * programming over (most matches, lowest error).
  */
-function matchTimes(expected: number[], actual: number[], tolerance: number): number[] {
+function matchTimes(
+  expected: readonly Indexed[],
+  actual: readonly Indexed[],
+  tolerance: number
+): MatchedPair[] {
   const merged = [
-    ...expected.map((time) => ({ time, isExpected: true })),
-    ...actual.map((time) => ({ time, isExpected: false })),
+    ...expected.map((item) => ({ time: item.time, isExpected: true })),
+    ...actual.map((item) => ({ time: item.time, isExpected: false })),
   ].sort((a, b) => a.time - b.time)
 
-  const errors: number[] = []
+  const pairs: MatchedPair[] = []
   let expectedStart = 0
   let actualStart = 0
   let expectedEnd = 0
@@ -80,7 +115,7 @@ function matchTimes(expected: number[], actual: number[], tolerance: number): nu
   let previous = -Infinity
   const flush = () => {
     if (expectedEnd > expectedStart || actualEnd > actualStart) {
-      errors.push(
+      pairs.push(
         ...bestMatching(
           expected.slice(expectedStart, expectedEnd),
           actual.slice(actualStart, actualEnd),
@@ -98,14 +133,18 @@ function matchTimes(expected: number[], actual: number[], tolerance: number): nu
     previous = item.time
   }
   flush()
-  return errors
+  return pairs
 }
 
 const SKIP_EXPECTED = 0
 const SKIP_ACTUAL = 1
 const PAIR = 2
 
-function bestMatching(expected: number[], actual: number[], tolerance: number): number[] {
+function bestMatching(
+  expected: readonly Indexed[],
+  actual: readonly Indexed[],
+  tolerance: number
+): MatchedPair[] {
   const n = expected.length
   const m = actual.length
   const width = m + 1
@@ -129,7 +168,7 @@ function bestMatching(expected: number[], actual: number[], tolerance: number): 
         error = leftError
         kind = SKIP_ACTUAL
       }
-      const gap = Math.abs((expected[i - 1] ?? 0) - (actual[j - 1] ?? 0))
+      const gap = Math.abs((expected[i - 1]?.time ?? 0) - (actual[j - 1]?.time ?? 0))
       if (gap <= tolerance) {
         const pairCount = (prevCount[j - 1] ?? 0) + 1
         const pairError = (prevError[j - 1] ?? 0) + gap
@@ -147,13 +186,21 @@ function bestMatching(expected: number[], actual: number[], tolerance: number): 
     ;[prevError, curError] = [curError, prevError]
   }
 
-  const errors: number[] = []
+  const pairs: MatchedPair[] = []
   let i = n
   let j = m
   while (i > 0 && j > 0) {
     const kind = choice[i * width + j]
     if (kind === PAIR) {
-      errors.push(Math.abs((expected[i - 1] ?? 0) - (actual[j - 1] ?? 0)))
+      const e = expected[i - 1]
+      const a = actual[j - 1]
+      if (e && a) {
+        pairs.push({
+          expectedIndex: e.index,
+          actualIndex: a.index,
+          errorSeconds: Math.abs(e.time - a.time),
+        })
+      }
       i--
       j--
     } else if (kind === SKIP_EXPECTED) {
@@ -162,5 +209,5 @@ function bestMatching(expected: number[], actual: number[], tolerance: number): 
       j--
     }
   }
-  return errors
+  return pairs
 }

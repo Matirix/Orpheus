@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scoreEvents } from '../../replay/metrics'
+import { matchedDetections, scoreEvents } from '../../replay/metrics'
 
 const at = (midi: number, time: number) => ({ midi, time })
 
@@ -15,6 +15,21 @@ describe('scoreEvents', () => {
     expect(result.recall).toBe(1)
     // The two errors are 40 ms and 50 ms.
     expect(result.medianErrorMs).toBeCloseTo(45, 6)
+
+    // A duplicate 50 ms after the real note is a false note, not a second match.
+    const duplicate = scoreEvents([at(60, 1)], [at(60, 1), at(60, 1.05)])
+    expect(duplicate.matched).toBe(1)
+    expect(duplicate.falseNotes).toBe(1)
+    expect(duplicate.medianErrorMs).toBeCloseTo(0, 6)
+  })
+
+  it('marks only the detections matched to a label', () => {
+    // Both detections are in tolerance, but only the closer one can match.
+    expect(matchedDetections([at(60, 1)], [at(60, 1.05), at(60, 1.02), at(61, 1)])).toEqual([
+      false,
+      true,
+      false,
+    ])
   })
 
   it('does not match a note across pitches', () => {

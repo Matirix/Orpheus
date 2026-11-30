@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_LABELS, decodeWav, parseLabels } from '../../replay/wav'
+import { MAX_LABELS, MAX_RECORDING_BYTES, decodeWav, parseLabels } from '../../replay/wav'
 
 interface WavOptions {
   format?: number
@@ -114,6 +114,8 @@ describe('decodeWav', () => {
     }
 
     expect(error(new ArrayBuffer(4))).toMatch(/RIFF\/WAVE/)
+    // Checked before any byte is read, so no large buffer is needed.
+    expect(error({ byteLength: MAX_RECORDING_BYTES + 1 } as ArrayBuffer)).toMatch(/larger than 256 MiB/)
     expect(error(wav({ rate: 22050, data: int16(0) }))).toMatch(/sample rate 22050/)
     expect(error(wav({ bits: 8, data: new Uint8Array([0]) }))).toMatch(/Unsupported format/)
     expect(error(wav({ bits: 32, data: new Uint8Array(4) }))).toMatch(/Unsupported format/)
