@@ -1,6 +1,19 @@
 # Orpheus
 
-A browser-based piano practice app. It listens to you play through the microphone, shows what it hears on a full 88-key keyboard, and checks you against falling notes and a scrolling sheet-music staff. A small local Python server adds YouTube-to-MIDI conversion.
+A browser-based piano practice app. It listens to you play through the microphone, shows what it hears on an on-screen keyboard, and checks you against falling notes and scrolling sheet music. A small local Python server stores your songs and turns recordings and YouTube links into songs.
+
+## What's new in v2
+
+- **Detection:** each strike is scored by when it was played, so repeated notes do not need silence between them. The model runs once per pass, and expected notes can light up before they are confirmed.
+- **Microphone setup:** guided steps set the silence gate and timing correction, saved for each microphone.
+- **Practice:** choose a hand or part and what happens to the other notes, loop bars, change the speed, and use a metronome. Wait mode moves on when you play the right notes.
+- **Results:** see correct, early, late, missed and extra notes, then practise your weak bars.
+- **Scores:** MusicXML songs show full notation with zoom. Recordings become draft scores, and you can correct their rhythm and hands.
+- **iPad:** a layout for both orientations, and the screen stays awake during Play where the browser allows it.
+- **Songs and sounds:** songs load when you select them, and the app serves its own note model and piano sounds.
+- **Server:** limits on request sizes, allowed origins and the number of conversions running at once.
+
+v1 songs still open. See [Limits](#limits) and [Updating old songs](#updating-old-songs) for what they need to use the new features. Back up `work/` before you open your v1 songs in v2.
 
 ## Features
 
@@ -8,21 +21,21 @@ A browser-based piano practice app. It listens to you play through the microphon
 - Real-time note and chord detection from the microphone using Spotify's Basic Pitch (runs in the browser)
 - Each detected note is stored with the audio time it was played, so timing does not depend on when the detector ran
 - Optional provisional feedback: when the audio runs at 48 kHz or lower, notes you are expected to play are lit before they are confirmed. Provisional notes never score. Above 48 kHz the feature is off. If it cannot start at a supported rate, the console logs one warning and normal detection continues.
-- Detected notes light up on a full 88-key on-screen piano (A0 to C8)
-- Adjustable frame threshold, silence gate, and a speed/accuracy setting for detection
-- Mic setup panel: check that the microphone is picked up and adjust note and key-light sensitivity before you play
+- Detected notes light up on an on-screen piano that fits the song's range. Tick **Show all 88 keys** for the full keyboard (A0 to C8)
+- Adjustable key-light sensitivity, silence gate, and a speed/accuracy setting for detection
+- Mic setup panel: guided steps for quiet, soft, loud, bass, chord and timing checks, with settings saved for each microphone
 - Live diagnostics line (audio state, input level, inference time) for troubleshooting
 
 **Practice**
 - Falling-notes view that lines up with the keyboard
-- Scrolling grand staff (treble and bass) above it, synced to the same song
+- Scrolling sheet music, synced to the same song: full notation with zoom when the song has a score, or a simple grand staff
 - **Wait mode:** the song pauses at each note until you play it
 - **Timed mode:** the song keeps moving and you play along
-- Play all notes, one hand, or one part
-- Loops: choose a section to repeat
+- Play all notes, one hand, or one part. Show the other notes silently, hide them, or have them play along (Timed mode)
+- Loops: choose bars to repeat, with an option to speed up 5% after 3 clean passes
 - Practice speed from 25% to 100% of the song's tempo
-- Metronome: off, visual, or click (use headphones for the click)
-- Results after each run, counting hits, missed, extra, unsure and unknown notes
+- Metronome: off, beat light, or beat light and click (use headphones for the click)
+- Results after each run, including early, late, missed and extra notes, with buttons to practise weak bars. Early and late are shown only in Timed mode, after mic setup has set a timing correction
 - Built-in songs: Ode to Joy, Twinkle Twinkle, and a C – F – G – C chord progression
 
 **Songs**
@@ -31,7 +44,6 @@ A browser-based piano practice app. It listens to you play through the microphon
   transcribed into a MIDI song, the same way a YouTube link does
 - Draft scores: a score generated from a recording is marked as a draft, and stays marked after you save corrections.
 - Rhythm panel: correct the tempo factor, downbeat, meter, grid and hands of a song, then save or undo
-- Pick a single part or track (for example, right hand only)
 - Uploaded songs are stored under `work/` on the server, so the song list is the same after a restart
 - **YouTube to MIDI:** paste a YouTube link and the server downloads the audio, transcribes it to MIDI, and adds it as a song
 - **Listen:** plays any song aloud with a piano sound while the staff and falling notes animate
@@ -58,7 +70,7 @@ A browser-based piano practice app. It listens to you play through the microphon
 - [Deno](https://deno.com) (yt-dlp needs a JavaScript runtime for YouTube)
 - `wget` (the transcription library uses it to download its model on first run)
 - Chrome, or Safari on iPad, with microphone access allowed
-- An internet connection only for the first run of the beat model (see below). The piano model and the piano sounds are served locally.
+- An internet connection to install the app, import from YouTube, and download the transcription and beat models the first time they are used. The note detection model and the piano sounds are served locally.
 
 The beat model (`beat_this`) downloads its checkpoint the first time a transcription runs. If it cannot be loaded, the transcription uses librosa to find the beats instead.
 
@@ -105,7 +117,7 @@ just host        # or: make host
 Builds the frontend and serves it over HTTPS on port 8443, printing the address,
 two QR codes (certificate first, then the app) and the steps below. Safari only
 exposes the microphone in a secure context, so HTTPS — not the HTTP server above
-— is what lets an iPad or phone be granted the microphone for Play and Listen.
+— is what lets an iPad or phone be granted the microphone for Play.
 
 **One-time setup on the iPad**
 
