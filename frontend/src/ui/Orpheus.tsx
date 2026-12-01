@@ -890,7 +890,8 @@ export function Orpheus() {
   )
 
   const handlePlay = useCallback(async () => {
-    if (status.playRunning) {
+    // The run may have started since the page was last drawn, so the engine is asked too.
+    if (status.playRunning || engine.getStatus().playRunning) {
       engine.stopPlay()
       releaseMic()
       return

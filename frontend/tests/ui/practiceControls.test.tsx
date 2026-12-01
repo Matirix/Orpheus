@@ -262,6 +262,28 @@ describe('practice on the page', () => {
     expect(setContext).toHaveBeenCalled()
   })
 
+  it('stops a run that started before the page was redrawn', async () => {
+    render(<Orpheus />)
+    await openDuet()
+    const start = GameEngine.prototype.startPlay
+    const startPlay = vi.spyOn(GameEngine.prototype, 'startPlay').mockImplementation(function (
+      this: GameEngine
+    ) {
+      start.call(this)
+      // The run is on, but the page still has the status from before it. A plain click does not redraw first.
+      if (startPlay.mock.calls.length === 1) screen.getByRole('button', { name: 'Stop' }).click()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(startPlay).toHaveBeenCalled())
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(startPlay).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled()
+    startPlay.mockRestore()
+  })
+
   it('does not let an old start change a new one', async () => {
     render(<Orpheus />)
     await openDuet()
