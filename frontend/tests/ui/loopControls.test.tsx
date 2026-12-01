@@ -210,6 +210,7 @@ describe('loop controls', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Twinkle Twinkle')
     )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
     expect(screen.getByLabelText(/From bar/i)).toHaveValue('0')
     const bars = BUILTIN_SONGS['Twinkle Twinkle']?.measures.length ?? 0
     expect(screen.getByLabelText(/To bar/i)).toHaveValue(String(Math.min(3, bars - 1)))

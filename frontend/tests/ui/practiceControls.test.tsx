@@ -165,6 +165,8 @@ async function openDuet(): Promise<void> {
   await waitFor(() => expect(Array.from(select.options).some((o) => o.value === 'duet')).toBe(true))
   fireEvent.change(select, { target: { value: 'duet' } })
   await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Duet'))
+  // The title changes at once; Play is enabled when the song has loaded.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
 }
 
 describe('practice on the page', () => {

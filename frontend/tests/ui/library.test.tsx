@@ -159,7 +159,7 @@ describe('song library', () => {
 
     await pick('alpha')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'))
-    expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
   })
 
   it('keeps built-in songs when the server is unavailable', async () => {
@@ -199,6 +199,7 @@ describe('song library', () => {
     expect(screen.getByText('Loading song...')).toBeTruthy()
     await pick('beta')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Beta'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
 
     release()
     await act(async () => {
@@ -217,6 +218,7 @@ describe('song library', () => {
     await waitFor(() => expect(songOption('Alpha')).toBeTruthy())
     await pick('alpha')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
 
     // The score changed on the server: a reload gets the new data.
     const setSong = vi.spyOn(GameEngine.prototype, 'setSong')
@@ -258,6 +260,7 @@ describe('song library', () => {
     await waitFor(() => expect(songOption('Alpha')).toBeTruthy())
     await pick('alpha')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
     const setSong = vi.spyOn(GameEngine.prototype, 'setSong')
 
     // The first reload's response is held. Its score is the old one, read when it was asked for.
@@ -268,7 +271,7 @@ describe('song library', () => {
       first = holder.props?.reloadSong() ?? Promise.resolve()
     })
     await waitFor(() =>
-      expect(server.requested.filter((r) => r === 'GET /api/songs/alpha')).toHaveLength(1)
+      expect(server.requested.filter((r) => r === 'GET /api/songs/alpha')).toHaveLength(2)
     )
 
     // A second reload, after the score changed, gets the new score and finishes first.
@@ -295,6 +298,7 @@ describe('song library', () => {
     await waitFor(() => expect(songOption('Duo')).toBeTruthy())
     await pick('duo')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Duo'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
     fireEvent.change(screen.getByLabelText(/Practise/i), { target: { value: 'hand:left' } })
     fireEvent.click(screen.getByRole('button', { name: 'Loop' }))
     expect(holder.props?.engine.getLoop()).not.toBeNull()
@@ -314,6 +318,7 @@ describe('song library', () => {
 
     await pick('draft1')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Draft Tune'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
     expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('(draft)')
   })
 
@@ -340,6 +345,7 @@ describe('song library', () => {
 
     await pick('beta')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Beta'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
     expect(piano.releaseAll.mock.calls.length - stopsBefore).toBe(1)
     expect(setSong).toHaveBeenCalledTimes(1)
     setSong.mockRestore()
