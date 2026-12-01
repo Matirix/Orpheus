@@ -181,7 +181,11 @@ async function press(name: string) {
 /** Starts Play and waits until the run is live. */
 async function startPlay() {
   await press('Play')
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy())
+  // Stop also shows while Play is starting; Listen is enabled only once it has started.
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Listen' })).toBeEnabled()
+  })
 }
 
 function changeSong(name: string) {

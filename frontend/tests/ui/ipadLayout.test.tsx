@@ -150,6 +150,8 @@ describe('iPad layout', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
     await waitFor(() => expect(playing.request).toHaveBeenCalledTimes(1))
     await screen.findByRole('button', { name: 'Stop' })
+    // Listen is enabled only once Play has started.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Listen' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Listen' }))
     await waitFor(() => expect(playing.sentinel.release).toHaveBeenCalled())
     expect(playing.request).toHaveBeenCalledTimes(1)
@@ -256,7 +258,7 @@ describe('iPad layout', () => {
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
     // Play still starts, so the button now stops it.
     expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
-    expect(screen.getByText(AUTO_LOCK)).toBeTruthy()
+    expect(await screen.findByText(AUTO_LOCK)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(screen.queryByText(AUTO_LOCK)).toBeNull())
   })
