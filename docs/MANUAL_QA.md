@@ -43,14 +43,12 @@ Piano and iPad position:
 Result:
 ```
 
-- [ ] Compare missed and false key lights for single notes, chords, quiet bass and room noise, using the records in **Mic accuracy records** below. The direct run uses a different audio context from the old one. **If accuracy is clearly worse, stop before merging 02A and report it.** The fallback is to rebuild the old second window: the last 11,520 samples followed by 32,324 zeros, using frames 15-43. Opus must approve that change first.
+- [ ] Compare missed and false key lights for single notes, chords, quiet bass and room noise, using the records in **Mic accuracy records** below. The direct run uses a different audio context from the old one. **If accuracy is clearly worse, stop and report it.** The fallback is to rebuild the old second window: the last 11,520 samples followed by 32,324 zeros, using frames 15-43. Opus must approve that change first.
 - [ ] Finish a song, press Stop, switch apps and lock the iPad. The microphone indicator should turn off each time. Record each try.
 
 ### Onset events (item 02)
 
 <!-- item:02 -->
-
-Run these after both halves of spec 02 (S1 and S2) are merged.
 
 - [ ] Play Ode to Joy's repeated Es with normal, short gaps. Each strike should score once, with no need to wait for silence.
 
@@ -96,7 +94,7 @@ Result:
 ```
 
 - [ ] Unplug or switch the audio input, lock the iPad and switch apps. Each should stop the run without adding misses.
-- [ ] **If repeated notes or scales have not clearly improved, stop before Phase 2.**
+- [ ] **If repeated notes or scales have not clearly improved, stop and report it.**
 
 ### Capture resampler (item 13)
 
@@ -263,7 +261,7 @@ skipped at start:
 skipped at end:
 ```
 
-- **If false feedback is distracting or audio becomes less reliable, leave out this branch.** The rest of the plan does not depend on it.
+- **If false feedback is distracting or audio becomes less reliable, stop and report it.** The rest of the app does not depend on provisional feedback.
 
 ## Mic setup
 
@@ -512,7 +510,7 @@ Uncertain:
 
 <!-- item:03 -->
 
-- [ ] After Part A of spec 03 is merged, install the ML tools in the main checkout with `uv sync --extra ml`, then transcribe a short **solo piano** recording with a steady beat. The first run downloads a beat model of about 78 MB. Check that the job finishes and the GPU still works.
+- [ ] Install the ML tools in the checkout you run the server from with `uv sync --extra ml`, then transcribe a short **solo piano** recording with a steady beat. The first run downloads a beat model of about 78 MB. Check that the job finishes and the GPU still works.
 
 ```text
 Target: job finishes; GPU still works after the run (model download about 78 MB)
@@ -539,14 +537,14 @@ Bars with note values or hands to fix (bar numbers):
 ```
 
 - [ ] Check a score in MuseScore. It should open without errors or incomplete bars.
-- [ ] After Part C of spec 03 is merged, fix half or double tempo, a bar line, a 6/8 time signature, a triplet rhythm and a note's hand. Reload the app and check that each fix remains.
+- [ ] Fix half or double tempo, a bar line, a 6/8 time signature, a triplet rhythm and a note's hand. Reload the app and check that each fix remains.
 - [ ] Choose **Analyse again** for one of the four songs with a saved link. Check that its transcription and fixes remain. Links may no longer work. The two songs without links need their original audio and a new upload.
 
 ### MusicXML notation (item 04)
 
 <!-- item:04 -->
 
-- [ ] Upload a MusicXML score again after Phase 2. Compare it with MuseScore or another notation app. Check dots, rests, beams, ties, accidentals, voices, pickups, repeats and signatures.
+- [ ] Upload a MusicXML score again. Compare it with MuseScore or another notation app. Check dots, rests, beams, ties, accidentals, voices, pickups, repeats and signatures.
 - [ ] On the iPad, load your longest score. Record its loading time, then play for five minutes. Scrolling should be smooth, and Safari should not reload. If loading takes over 5 seconds or Safari reloads, report the score's bar count.
 
 ```text

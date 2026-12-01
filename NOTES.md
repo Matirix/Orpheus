@@ -4,6 +4,17 @@ Sections marked *History* describe problems that were found and fixed earlier. T
 kept for reference. The sections under *Current limits* and *How it works* describe the
 app as it is now.
 
+## Status
+
+Orpheus v2 was merged into local `main` on 2026-11-30. The merge does not mean these are done:
+
+- The iPad checks and the legacy parity review in `docs/MANUAL_QA.md`. Keep `legacy/` until
+  the parity review is finished.
+- Confirming the replay tests' false-note counting rule (C-09); see *Replay tests*.
+- The legato false note under *Known issues*.
+- `npm run test:youtube` still compares the song menu's value with the title. The menu now
+  uses song ids, so the test cannot pass until that check is updated.
+
 ## Discrepancies found
 
 *History.* These problems were found and fixed in earlier work.
@@ -346,7 +357,7 @@ It does not test the microphone, the live worklet loop, Safari or an iPad, so th
 checks in `docs/MANUAL_QA.md` are still needed.
 
 The replay uses the production silence gate (`needsPass`), as C-08 in
-`specs/00-clarifications.md` approves. Its false-note limit counts by the D1 rule, which is
+`specs/00-clarifications.md` (planning notes, not in this repository) approves. Its false-note limit counts by the D1 rule, which is
 provisional until the user confirms it (C-09). The software result (`REPLAY_SOFTWARE=1`) is
 the acceptance evidence on this machine (C-10). A hardware WebGL run is a user check.
 

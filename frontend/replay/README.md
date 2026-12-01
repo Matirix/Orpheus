@@ -77,7 +77,7 @@ Each run prints two false-note numbers:
   same-pitch rule ignores confidence.
 
 This counting rule (decision D1, option A) is provisional until the user confirms it (C-09 in
-`specs/00-clarifications.md`). The raw false count is always printed.
+`specs/00-clarifications.md`, planning notes not in this repository). The raw false count is always printed.
 
 The software result (`REPLAY_SOFTWARE=1`) is the acceptance evidence on the machine it was run
 on (C-10). A hardware WebGL run is a user check. On hardware the Legato known issue may pass or
