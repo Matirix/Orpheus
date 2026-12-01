@@ -356,6 +356,7 @@ describe('song library', () => {
     await waitFor(() => expect(holder.props?.songId).toBe('alpha'))
     expect(holder.mic?.songId).toBe('alpha')
     expect(holder.rhythm?.songId).toBe('alpha')
-    expect(holder.props?.song?.bpm).toBe(ALPHA.bpm)
+    // The id is set at once; the song arrives when it has loaded.
+    await waitFor(() => expect(holder.props?.song?.bpm).toBe(ALPHA.bpm))
   })
 })
