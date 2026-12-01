@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Private user recordings for the replay test: never commit them
+replay/recordings/

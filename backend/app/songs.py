@@ -6,16 +6,36 @@ conversion produced, or the song the client stored — and its sidecar says whic
 song that is.
 """
 
+import contextlib
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from xml.parsers import expat
 
-from .config import WORK_DIR
-from .store import PAYLOADS, SIDECAR, folder, payload_in, read_json, write_json
+from .config import MAX_SCORE_BYTES, WORK_DIR
+from .store import (
+    SIDECAR,
+    folder,
+    json_bytes,
+    payload_in,
+    read_json,
+    write_bytes,
+    write_json,
+)
 
 # How each payload is served.
-MEDIA_TYPES = {"midi": "audio/midi", "song": "application/json"}
+MEDIA_TYPES = {
+    "midi": "audio/midi",
+    "song": "application/json",
+    "musicxml": "application/vnd.recordare.musicxml+xml",
+}
+
+# Two saves under one title must resolve to the same folder, one after another.
+library_lock = threading.Lock()
+# A conversion in these states owns its folder, so an upload never takes it.
+UNUSABLE_STATUSES = ("queued", "running", "error")
 
 
 def _title_of(path: Path, meta: dict[str, Any]) -> str:
@@ -45,6 +65,7 @@ def list_songs() -> list[dict[str, Any]]:
                 "title": _title_of(path, meta),
                 "created": meta.get("created"),
                 "kind": kind,
+                "draft": kind == "musicxml" and meta.get("draft") is True,
             }
         )
     return songs
@@ -59,13 +80,19 @@ def find_song(song_id: str) -> tuple[Path, str] | None:
 
 
 def _folder_for_title(title: str) -> Path | None:
-    """The existing folder already named `title`, if there is one."""
+    """An upload's own folder named `title`, if any.
+
+    A transcription (one with a MIDI) is never returned, and neither is a
+    conversion that is still queued or running, or that failed.
+    """
     if not WORK_DIR.is_dir():
         return None
     for path in sorted(WORK_DIR.iterdir()):
-        if not path.is_dir():
+        if not path.is_dir() or (path / "out.mid").is_file():
             continue
         meta = read_json(path / SIDECAR) or {}
+        if meta.get("status") in UNUSABLE_STATUSES:
+            continue
         if _title_of(path, meta) == title:
             return path
     return None
@@ -74,25 +101,54 @@ def _folder_for_title(title: str) -> Path | None:
 def save_song(title: str, song: dict[str, Any]) -> str:
     """Store a parsed song under `title` and return the folder it lives in.
 
-    The library is keyed by name, so the same title resolves to one folder
-    rather than piling up copies. A transcription owns its folder: its MIDI is
-    the better artifact, so an upload stored under the same name leaves it
-    alone instead of replacing it.
+    The library is keyed by name, so the same title resolves to one upload
+    folder rather than piling up copies. A transcription is never written to:
+    an upload with its name gets a folder of its own.
     """
+    return _save(title, "song.json", json_bytes(song), "score.musicxml", {})
+
+
+def save_score(title: str, content: bytes) -> str:
+    """Store an uploaded MusicXML score exactly as it was sent.
+
+    Only a score the server generated is a draft, so this always records a
+    finished one.
+    """
+    return _save(title, "score.musicxml", content, "song.json", {"draft": False})
+
+
+def _save(title: str, name: str, content: bytes, other: str, extra: dict[str, Any]) -> str:
+    """Write `name` first, then drop `other`, so a failed write keeps the old song."""
     title = title.strip() or "Untitled song"
+    with library_lock:
+        path, created = _owned_folder(title)
+        try:
+            write_bytes(path / name, content)
+        except OSError:
+            # Only a folder this request made, and only if it is still empty.
+            if created:
+                with contextlib.suppress(OSError):
+                    path.rmdir()
+            raise
+        (path / other).unlink(missing_ok=True)
+        _write_record(path, title, extra)
+    return path.name
+
+
+def _owned_folder(title: str) -> tuple[Path, bool]:
+    """An upload folder named `title`, made if needed, and whether this call made it.
+
+    Caller holds library_lock.
+    """
     path = _folder_for_title(title)
-    if path is None:
-        path = WORK_DIR / uuid.uuid4().hex[:12]
-        path.mkdir(parents=True, exist_ok=True)
+    if path is not None:
+        return path, False
+    path = WORK_DIR / uuid.uuid4().hex[:12]
+    path.mkdir(parents=True, exist_ok=True)
+    return path, True
 
-    existing = payload_in(path)
-    if existing is not None and existing[1] == "midi":
-        return path.name
 
-    for name in PAYLOADS:
-        (path / name).unlink(missing_ok=True)
-    write_json(path / "song.json", song)
-
+def _write_record(path: Path, title: str, extra: dict[str, Any]) -> None:
     meta = read_json(path / SIDECAR) or {}
     write_json(
         path / SIDECAR,
@@ -104,15 +160,83 @@ def save_song(title: str, song: dict[str, Any]) -> str:
             "message": "Added to the library",
             "model": None,
             "created": meta.get("created") or datetime.now(UTC).isoformat(timespec="seconds"),
+            **extra,
         },
     )
-    return path.name
+
+
+def validate_score(content: bytes) -> bool:
+    """Whether these bytes are a partwise MusicXML score with no DTD subset or entities.
+
+    expat reads the document. It refuses an internal DTD subset and any entity
+    declaration, and it never opens an external file. The browser checks the rest.
+    """
+    if not 0 < len(content) <= MAX_SCORE_BYTES:
+        return False
+    try:
+        text = _decode(content)
+    except UnicodeDecodeError:
+        return False
+    if "\x00" in text:
+        return False
+    return _is_plain_score(text.encode("utf-8"))
+
+
+class _Refused(Exception):
+    """A declaration that makes the score unsafe to open."""
+
+
+def _is_plain_score(utf8: bytes) -> bool:
+    roots: list[str] = []
+
+    def refuse_subset(_name, _sysid, _pubid, has_internal_subset):
+        if has_internal_subset:
+            raise _Refused
+
+    def refuse_entity(*_args):
+        raise _Refused
+
+    def first_element(name, _attributes):
+        if not roots:
+            roots.append(name)
+
+    # The bytes are UTF-8 already, so the declaration in the file is ignored.
+    parser = expat.ParserCreate(encoding="utf-8")
+    parser.StartDoctypeDeclHandler = refuse_subset
+    parser.EntityDeclHandler = refuse_entity
+    parser.StartElementHandler = first_element
+    try:
+        parser.Parse(utf8, True)
+    except (expat.ExpatError, _Refused):
+        return False
+    return roots == ["score-partwise"]
+
+
+def _decode(content: bytes) -> str:
+    """UTF-8 with or without a BOM, or UTF-16 with a BOM. Anything else raises."""
+    if content.startswith(b"\xef\xbb\xbf"):
+        return content.decode("utf-8-sig")
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return content.decode("utf-16")
+    return content.decode("utf-8")
 
 
 def validate_song(song: Any) -> bool:
-    """Whether this is a song the player can actually be handed."""
+    """Whether this is a song the player can actually be handed.
+
+    v1 has no "version"; v2 is the current format. The browser checks the rest.
+    """
     if not isinstance(song, dict):
         return False
     if not isinstance(song.get("parts"), list):
         return False
-    return isinstance(song.get("bpm"), (int, float)) and isinstance(song.get("bar"), (int, float))
+    if "version" not in song:
+        return isinstance(song.get("bpm"), (int, float)) and isinstance(
+            song.get("bar"), (int, float)
+        )
+    if song["version"] != 2:
+        return False
+    bpm = song.get("bpm")
+    # A bool is an int in Python, but it is not a tempo.
+    is_number = isinstance(bpm, (int, float)) and not isinstance(bpm, bool)
+    return is_number and bpm > 0 and isinstance(song.get("meters"), list) and bool(song["meters"])

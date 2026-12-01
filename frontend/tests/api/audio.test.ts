@@ -9,14 +9,17 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
-const MIDI_BYTES = new Uint8Array([0x4d, 0x54, 0x68, 0x64])
-
 const fetchMock = vi.fn()
 
 const recording = () =>
   new File([new Uint8Array([0x52, 0x49, 0x46, 0x46])], 'practice.mp3', {
     type: 'audio/mpeg',
   })
+
+/** The transcription is finished when the job is done: nothing downloads a MIDI file. */
+function requestedMidi(): boolean {
+  return fetchMock.mock.calls.some(([url]) => String(url).includes('/midi'))
+}
 
 describe('audio upload client', () => {
   beforeEach(() => {
@@ -32,7 +35,6 @@ describe('audio upload client', () => {
     fetchMock
       .mockResolvedValueOnce(json({ id: 'job1' }))
       .mockResolvedValueOnce(json({ status: 'done', message: 'Done', title: 'practice' }))
-      .mockResolvedValueOnce(new Response(MIDI_BYTES))
 
     const result = await transcribeAudio(recording(), () => {})
 
@@ -43,10 +45,9 @@ describe('audio upload client', () => {
     expect(init?.method).toBe('POST')
     // Raw bytes, no multipart — the backend reads the request as a stream.
     expect(init?.body).toBeInstanceOf(File)
-    expect(result.title).toBe('practice')
-    expect(new Uint8Array(result.midi)).toEqual(MIDI_BYTES)
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-    expect(String(fetchMock.mock.calls[2][0])).toContain('/api/jobs/job1/midi')
+    expect(result).toEqual({ id: 'job1', title: 'practice' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(requestedMidi()).toBe(false)
   })
 
   it('surfaces the message the server rejected it with', async () => {
@@ -74,14 +75,14 @@ describe('audio upload client', () => {
         json({ status: 'running', message: 'Transcribing...', title: 'practice' })
       )
       .mockResolvedValueOnce(json({ status: 'done', message: 'Done', title: 'practice' }))
-      .mockResolvedValueOnce(new Response(MIDI_BYTES))
     const progress: string[] = []
 
     await transcribeAudio(recording(), (m) => progress.push(m), 0)
 
     expect(progress).toEqual(['Queued', 'Transcribing...', 'Done'])
-    // upload, two polls, the MIDI — four requests
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    // upload, then two polls
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(requestedMidi()).toBe(false)
   })
 
   it('fails with the message the server reported', async () => {

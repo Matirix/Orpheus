@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiBase } from '../../src/api/client'
 import {
-  convertYouTubeToMidi,
   getJob,
-  getMidi,
+  importYouTube,
   startJob,
+  waitForJob,
 } from '../../src/api/youtube'
 
 function json(body: unknown, status = 200): Response {
@@ -14,9 +14,12 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
-const MIDI_BYTES = new Uint8Array([0x4d, 0x54, 0x68, 0x64])
-
 const fetchMock = vi.fn()
+
+/** The import is finished when the job is done: nothing downloads a MIDI file. */
+function requestedMidi(): boolean {
+  return fetchMock.mock.calls.some(([url]) => String(url).includes('/midi'))
+}
 
 describe('YouTube job client', () => {
   beforeEach(() => {
@@ -63,24 +66,22 @@ describe('YouTube job client', () => {
     )
   })
 
-  it('reports server progress and downloads the midi when done', async () => {
+  it('reports server progress and returns the song when done, without a midi download', async () => {
     fetchMock
       .mockResolvedValueOnce(json({ id: 'job1' }))
       .mockResolvedValueOnce(
         json({ status: 'done', message: 'Done', title: 'My Song' })
       )
-      .mockResolvedValueOnce(new Response(MIDI_BYTES))
     const progress: string[] = []
 
-    const result = await convertYouTubeToMidi('https://youtu.be/x', (m) =>
+    const result = await importYouTube('https://youtu.be/x', (m) =>
       progress.push(m)
     )
 
     expect(progress).toEqual(['Queued', 'Done'])
-    expect(result.title).toBe('My Song')
-    expect(new Uint8Array(result.midi)).toEqual(MIDI_BYTES)
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-    expect(String(fetchMock.mock.calls[2][0])).toContain('/api/jobs/job1/midi')
+    expect(result).toEqual({ id: 'job1', title: 'My Song' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(requestedMidi()).toBe(false)
   })
 
   it('keeps polling while the job is still running', async () => {
@@ -95,10 +96,9 @@ describe('YouTube job client', () => {
       .mockResolvedValueOnce(
         json({ status: 'done', message: 'Done', title: 'T' })
       )
-      .mockResolvedValueOnce(new Response(MIDI_BYTES))
     const progress: string[] = []
 
-    const result = await convertYouTubeToMidi(
+    const result = await importYouTube(
       'https://youtu.be/x',
       (m) => progress.push(m),
       0
@@ -110,8 +110,25 @@ describe('YouTube job client', () => {
       'Transcribing...',
       'Done',
     ])
-    expect(result.title).toBe('T')
-    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(result).toEqual({ id: 'job1', title: 'T' })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(requestedMidi()).toBe(false)
+  })
+
+  it('names the song with the fallback title when the job has none', async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ status: 'done', message: 'Done', title: null })
+    )
+
+    await expect(waitForJob('job1', () => {}, 0, 'Practice take')).resolves.toEqual({
+      id: 'job1',
+      title: 'Practice take',
+    })
+    fetchMock.mockResolvedValueOnce(json({ status: 'done', message: 'Done', title: null }))
+    await expect(waitForJob('job2', () => {}, 0)).resolves.toEqual({
+      id: 'job2',
+      title: 'YouTube song',
+    })
   })
 
   it('fails with the message the server reported', async () => {
@@ -126,7 +143,7 @@ describe('YouTube job client', () => {
       )
 
     await expect(
-      convertYouTubeToMidi('https://youtu.be/x', () => {}, 0)
+      importYouTube('https://youtu.be/x', () => {}, 0)
     ).rejects.toThrow('Video is longer than 15 minutes.')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
@@ -138,11 +155,5 @@ describe('YouTube job client', () => {
 
     const job = await getJob('job1')
     expect(job).toEqual({ status: 'running', message: '', title: null })
-  })
-
-  it('reports an unfinished midi request as unfinished', async () => {
-    fetchMock.mockResolvedValueOnce(new Response('', { status: 409 }))
-
-    await expect(getMidi('job1')).rejects.toThrow(/not ready/)
   })
 })

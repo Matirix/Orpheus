@@ -7,6 +7,9 @@ import {
   FALLING_NOTE_COLORS,
   noteName,
 } from './layout'
+import { prepareCanvas } from './canvas'
+import { SoundingIndex } from './sounding'
+import type { CanvasSurface } from './canvas'
 import type { KeyGeom } from './keyboard'
 
 export interface FallingNote {
@@ -14,6 +17,8 @@ export interface FallingNote {
   s: number
   d: number
   state: number
+  scored?: boolean // false for notes outside the practice selection
+  provisional?: boolean // outlined: the judge has not settled this note yet
 }
 
 function colorFor(state: number): string {
@@ -21,26 +26,32 @@ function colorFor(state: number): string {
 }
 
 export class FallingRenderer {
-  private canvas: HTMLCanvasElement | null = null
-  private ctx: CanvasRenderingContext2D | null = null
+  private surface: CanvasSurface | null = null
+  private notes: readonly FallingNote[] = []
+  private sounding = new SoundingIndex()
 
   mount(canvas: HTMLCanvasElement, width: number, height = FALLING_HEIGHT): void {
-    this.canvas = canvas
-    canvas.width = width
-    canvas.height = height
-    this.ctx = canvas.getContext('2d')
+    this.surface = prepareCanvas(canvas, width, height)
   }
 
   unmount(): void {
-    this.canvas = null
-    this.ctx = null
+    this.surface = null
+    this.notes = []
+    this.sounding.build([])
   }
 
-  draw(notes: FallingNote[], t: number, geom: Record<number, KeyGeom>, showCountdown: boolean): void {
-    const g = this.ctx
-    if (!g) return
-    const W = this.canvas?.width ?? 0
-    const H = this.canvas?.height ?? FALLING_HEIGHT
+  /** Notes sorted by start. Note states may change later without another call. */
+  setNotes(notes: readonly FallingNote[]): void {
+    this.notes = notes
+    this.sounding.build(notes)
+  }
+
+  draw(t: number, geom: Record<number, KeyGeom>, showCountdown: boolean): void {
+    const surface = this.surface
+    if (!surface) return
+    const g = surface.context
+    const W = surface.width
+    const H = surface.height
     g.clearRect(0, 0, W, H)
     g.strokeStyle = CANVAS.lane
     g.lineWidth = 1
@@ -53,22 +64,32 @@ export class FallingRenderer {
         g.stroke()
       }
     }
-    for (const n of notes) {
+    // A note past the bottom edge is culled below, so only starts up to that edge are searched.
+    for (const i of this.sounding.visible(t, t + H / PIXELS_PER_BEAT)) {
+      const n = this.notes[i]
+      if (!n) continue
       const k = geom[n.m]
       if (!k) continue
       const bottom = H - (n.s - t) * PIXELS_PER_BEAT
       const top = bottom - n.d * PIXELS_PER_BEAT
       if (bottom < 0 || top > H) continue
+      if (n.scored === false) g.globalAlpha = 0.3
       g.fillStyle = colorFor(n.state)
       g.beginPath()
       g.roundRect(k.x + 1, top + 1, k.w - 2, Math.max(bottom - top - 2, 4), 4)
       g.fill()
-      if (k.w >= 16) {
+      if (n.provisional === true) {
+        g.strokeStyle = CANVAS.wellInk
+        g.lineWidth = 2
+        g.stroke()
+      }
+      if (n.scored !== false && k.w >= 16) {
         g.fillStyle = CANVAS.labelInk
         g.font = "600 10px 'Archivo Variable', system-ui, sans-serif"
         g.textAlign = 'center'
         g.fillText(noteName(n.m), k.x + k.w / 2, bottom - 7)
       }
+      g.globalAlpha = 1
     }
     g.fillStyle = CANVAS.strike
     g.fillRect(0, H - 2, W, 2)

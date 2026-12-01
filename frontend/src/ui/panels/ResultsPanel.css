@@ -1,0 +1,86 @@
+/* Results after a run: a compact panel under the controls. Rows wrap, and every
+   button is at least 44px for touch, so nothing scrolls sideways at 768px. */
+
+.results {
+  margin: 0;
+  padding: 11px var(--gutter);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  color: var(--ivory);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.results p {
+  margin: 6px 0;
+  line-height: 1.5;
+}
+
+.results__heading {
+  margin: 4px 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.results__summary {
+  font-size: 15px;
+}
+
+.results__counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 6px 0;
+}
+
+.results__counts > div {
+  display: flex;
+  gap: 6px;
+}
+
+.results__counts dt {
+  color: var(--muted);
+}
+
+.results__counts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.results__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.results__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: 100%;
+}
+
+.results__practise {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 8px 14px;
+  font-size: 14px;
+  color: var(--ivory);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.results__practise:hover {
+  background: rgba(248, 245, 238, 0.05);
+  border-color: var(--muted);
+}

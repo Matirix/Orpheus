@@ -6,6 +6,10 @@
   display: flex;
   flex-direction: column;
   min-height: 100svh;
+  /* Keeps the page clear of the notch and the rounded corners in landscape. */
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* ── masthead ─────────────────────────────────────────────────────────── */
@@ -49,6 +53,9 @@
 /* ── control strip ────────────────────────────────────────────────────── */
 
 .controls {
+  position: sticky;
+  top: 0;
+  z-index: 10;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -56,6 +63,66 @@
   padding: 11px var(--gutter);
   background: var(--panel);
   border-block: 1px solid var(--rule);
+}
+
+/* Imports sit in a closed-by-default Library, away from the practice controls. */
+.library {
+  padding: 0 var(--gutter);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  font-size: 14px;
+}
+
+.library > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--muted);
+  list-style: none;
+}
+
+.library > summary::-webkit-details-marker {
+  display: none;
+}
+
+.library-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px clamp(14px, 2vw, 26px);
+  padding-bottom: 11px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.check input {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--ivory);
+}
+
+/* Tools sit below the instrument, so their height never changes the falling area. */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px clamp(14px, 2vw, 26px);
+  padding: 14px var(--gutter) 22px;
+  border-top: 1px solid var(--rule);
+}
+
+.tools > .details {
+  flex-basis: 100%;
 }
 
 .field {
@@ -81,8 +148,10 @@
 
 select {
   appearance: none;
+  min-height: 44px;
   padding: 7px 30px 7px 10px;
-  font-size: 14px;
+  /* 16px or larger: Safari zooms in on smaller text fields and menus. */
+  font-size: 16px;
   color: var(--ivory);
   background-color: var(--ink);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239b9184' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -100,7 +169,7 @@ select:hover {
 input[type='range'] {
   appearance: none;
   width: clamp(90px, 12vw, 160px);
-  height: 18px;
+  height: 44px;
   margin: 0;
   background: transparent;
   cursor: pointer;
@@ -137,12 +206,14 @@ input[type='range']::-moz-range-thumb {
 
 input[type='file'] {
   max-width: 220px;
+  min-height: 44px;
   font-size: 13px;
   color: var(--muted);
 }
 
 input[type='file']::file-selector-button {
   margin: 0 8px 0 0;
+  min-height: 44px;
   padding: 6px 12px;
   font: inherit;
   font-size: 13px;
@@ -159,8 +230,9 @@ input[type='file']::file-selector-button:hover {
 
 input[type='url'] {
   width: clamp(170px, 20vw, 300px);
+  min-height: 44px;
   padding: 7px 10px;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--ivory);
   background-color: var(--ink);
   border: 1px solid var(--rule);
@@ -181,6 +253,8 @@ input[type='url']:disabled {
 
 .btn {
   appearance: none;
+  min-height: 44px;
+  min-width: 44px;
   padding: 8px 18px;
   font-size: 14px;
   font-weight: 500;
@@ -234,12 +308,41 @@ input[type='url']:disabled {
   border-color: var(--ivory);
 }
 
+/* A pressed toggle or preset: a thick inset edge, so it differs by more than colour. */
+.btn[aria-pressed='true'] {
+  background: rgba(248, 245, 238, 0.12);
+  border-color: var(--ivory);
+  box-shadow: inset 0 0 0 2px var(--ivory);
+}
+
+/* The beat light. Its size is fixed, and on/accent only change paint or transform, so the row never moves. */
+.beat-lamp {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  outline: 1px solid var(--muted);
+  outline-offset: 2px;
+}
+
+.beat-lamp[data-on='true'] {
+  background: var(--ivory);
+  outline: 2px solid var(--ivory);
+}
+
+.beat-lamp[data-on='true'][data-accent='true'] {
+  transform: scale(1.4);
+  box-shadow: 0 0 0 3px var(--felt);
+}
+
 /* ── transient + instrument telemetry ─────────────────────────────────── */
 
 /* One row so a message arriving never nudges the instrument: the left half
    carries what is happening now, the right half carries the signal. */
 .notices {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -282,6 +385,7 @@ input[type='url']:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 44px;
   cursor: pointer;
   list-style: none;
 }
@@ -316,14 +420,56 @@ input[type='url']:disabled {
 
 .instrument {
   margin-top: clamp(10px, 1.8vh, 18px);
+  /* At least a gutter each side of every area, so the keys never touch the screen edge. */
+  padding-inline: var(--gutter);
   /* one horizontal scroll for manuscript, well and keys, so the three stay
      registered even when the keyboard is wider than the window */
   overflow-x: auto;
   overflow-y: hidden;
 }
 
+/* hidden must win over the display rules below, or a hidden canvas or score still takes its place. */
+.orpheus [hidden] {
+  display: none !important;
+}
+
 .staff-canvas {
   display: block;
+  background: var(--paper);
+}
+
+/* The full score replaces the staff. Its own scroller moves it sideways, so the page does not. */
+.score-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.score-tools {
+  display: flex;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.score-loading {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.score-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.score-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.score-host {
   background: var(--paper);
 }
 
@@ -350,6 +496,9 @@ input[type='url']:disabled {
 .key {
   position: absolute;
   top: 0;
+  /* A long press must not select text; Safari needs the prefixed form. */
+  -webkit-user-select: none;
+  user-select: none;
   box-sizing: border-box;
   border: 1px solid #000;
   border-radius: 0 0 3px 3px;
@@ -374,9 +523,33 @@ input[type='url']:disabled {
 .white.on {
   background: var(--felt);
   border-color: #7d2020;
+  transition: none;
 }
 
 .black.on {
   background: var(--felt);
   border-color: #d24b4b;
+  transition: none;
+}
+
+/* Short landscape screens keep the keys and give up title and score space first. */
+@media (max-height: 560px) and (orientation: landscape) {
+  :root {
+    --keyboard-h: 112px;
+  }
+
+  .masthead {
+    padding-block: 10px 8px;
+  }
+
+  .piece {
+    font-size: clamp(24px, 3vw, 30px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill,
+  .btn {
+    transition: none;
+  }
 }

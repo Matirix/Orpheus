@@ -56,11 +56,15 @@ def test_an_upload_does_not_replace_a_transcription(work_dir: Path):
         {"title": "Clair de Lune", "status": "done", "created": "2026-10-03T07:00:00+00:00"},
     )
 
-    assert songs.save_song("Clair de Lune", SONG) == "abc123def456"
+    saved = songs.save_song("Clair de Lune", SONG)
+
+    # the upload gets a folder of its own; the transcription is untouched
+    assert saved != "abc123def456"
     assert (transcribed / "out.mid").read_bytes() == b"MThd"
     assert not (transcribed / "song.json").exists()
-    # the folder still reads as the transcription, not as the upload
-    assert songs.list_songs()[0]["kind"] == "midi"
+    assert (work_dir / saved / "song.json").is_file()
+    kinds = {row["id"]: row["kind"] for row in songs.list_songs()}
+    assert kinds == {"abc123def456": "midi", saved: "song"}
 
 
 def test_find_song_returns_the_payload_and_its_kind(work_dir: Path):
@@ -103,3 +107,38 @@ def test_validate_song_rejects_something_the_player_cannot_use():
     assert not songs.validate_song([])
     assert not songs.validate_song({"bpm": 120, "bar": 4})
     assert not songs.validate_song({"bpm": 120, "bar": 4, "parts": "no"})
+
+
+V2_SONG = {
+    "version": 2,
+    "source": "midi",
+    "draft": False,
+    "bpm": 90,
+    "bpmTrusted": True,
+    "meters": [{"beat": 0, "numerator": 4, "denominator": 4}],
+    "tempos": [{"beat": 0, "bpm": 90}],
+    "measures": [],
+    "parts": [{"name": "Melody", "notes": []}],
+    "notation": None,
+    "warnings": [],
+}
+
+
+def test_validate_song_accepts_v1_and_v2():
+    assert songs.validate_song(SONG)
+    assert songs.validate_song(V2_SONG)
+
+
+def test_validate_song_rejects_unknown_versions():
+    assert not songs.validate_song({**V2_SONG, "version": 3})
+    assert not songs.validate_song({**V2_SONG, "version": 1})
+    assert not songs.validate_song({**V2_SONG, "version": "2"})
+    assert not songs.validate_song({**V2_SONG, "version": True})
+    assert not songs.validate_song({**SONG, "version": 3})
+    assert not songs.validate_song({**V2_SONG, "bpm": True})
+
+
+def test_validate_song_checks_the_v2_shape():
+    assert not songs.validate_song({**V2_SONG, "bpm": 0})
+    assert not songs.validate_song({**V2_SONG, "meters": []})
+    assert not songs.validate_song({**V2_SONG, "parts": "no"})

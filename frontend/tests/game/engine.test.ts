@@ -1,81 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { GameEngine, buildGameNotes } from '../../src/game/engine'
-import type { AudioClock } from '../../src/playback/clock'
-import type { Song } from '../../src/songs/types'
+import { DeadClock, FakeClock, makeDriver } from './fakes'
+import { twoFourSong as testSong } from './fakes'
 
-class FakeClock implements AudioClock {
-  time = 0
-  played: { freq: number; duration: number; time: number }[] = []
-  released = 0
-  primed = false
-  async prime() {
-    this.primed = true
-  }
-  isReady() {
-    return true
-  }
-  async start() {}
-  now() {
-    return this.time
-  }
-  triggerAttackRelease(
-    note: number | number[],
-    duration: number,
-    time?: number
-  ) {
-    this.played.push({ freq: note as number, duration, time: time ?? 0 })
-  }
-  releaseAll() {
-    this.released++
-  }
-}
-
-/** A clock whose audio module failed to load: now() is not a usable value. */
-class DeadClock extends FakeClock {
-  override isReady() {
-    return false
-  }
-}
-
-const SONG: Song = {
-  bpm: 120,
-  bar: 4,
-  parts: [
-    {
-      name: 'Melody',
-      notes: [
-        { midi: 60, startBeat: 0, beats: 1 },
-        { midi: 64, startBeat: 1, beats: 1 },
-      ],
-    },
-  ],
-}
-
-/** Drives the engine's rAF loop manually and captures frames. */
-function makeDriver() {
-  let pending: FrameRequestCallback | null = null
-  let now = 0
-  const driver = {
-    requestFrame(cb: FrameRequestCallback) {
-      pending = cb
-      return 1
-    },
-    cancelFrame() {
-      pending = null
-    },
-    /** Advance the fake clock and run one frame. */
-    step(ms: number) {
-      now += ms
-      const cb = pending
-      pending = null
-      cb?.(now)
-    },
-    get hasPendingFrame() {
-      return pending !== null
-    },
-  }
-  return driver
-}
+const SONG = testSong([
+  { midi: 60, startBeat: 0, beats: 1 },
+  { midi: 64, startBeat: 1, beats: 1 },
+])
 
 function mount(engine: GameEngine) {
   const keyboard = document.createElement('div')
@@ -104,7 +35,7 @@ describe('GameEngine frame loop', () => {
 
   beforeEach(() => {
     clock = new FakeClock()
-    driver = makeDriver()
+    driver = makeDriver(clock)
     engine = new GameEngine({
       clock,
       requestFrame: driver.requestFrame,
@@ -132,7 +63,7 @@ describe('GameEngine frame loop', () => {
 
   it('advances song time during play and reports hits', () => {
     const scores: string[] = []
-    engine.onStatus((s) => scores.push(s.scoreText))
+    engine.subscribe((s) => scores.push(s.scoreText))
     mount(engine)
     engine.startPlay()
 
@@ -141,16 +72,15 @@ describe('GameEngine frame loop', () => {
     expect(scores.some((s) => s.startsWith('Hit'))).toBe(true)
   })
 
-  it('marks a note hit when its pitch is detected', () => {
+  it('marks a note hit when its strike is detected', () => {
     engine.setMode('timed')
     mount(engine)
     engine.startPlay()
-    // t = -2 + 0.2 per frame; reach the first note's window (t ~ 0.4) then detect it
-    for (let i = 0; i < 12; i++) driver.step(100)
-    engine.setDetected(new Set([60]))
-    driver.step(100)
-    // run past the second note's miss threshold (s + d + 0.3 = 2.3)
-    for (let i = 0; i < 12; i++) driver.step(100)
+    // the first note is expected at 1.0 s of audio time
+    for (let i = 0; i < 10; i++) driver.step(100)
+    engine.handleEvent({ midi: 60, time: clock.now(), confidence: 0.9, source: 'mic', provisional: false })
+    // run past the second note's miss threshold, then past the end of the song
+    for (let i = 0; i < 40; i++) driver.step(100)
 
     const status = engine.getStatus()
     expect(status.playRunning).toBe(false)
@@ -192,12 +122,21 @@ describe('GameEngine frame loop', () => {
     driver.step(16)
     expect(clock.played.length).toBe(afterFirst)
   })
+
+  it('stops listening when the song changes', () => {
+    mount(engine)
+    engine.startDemo()
+    expect(engine.getStatus().demoPlaying).toBe(true)
+    engine.setSong(SONG)
+    expect(engine.getStatus().demoPlaying).toBe(false)
+    expect(clock.released).toBe(1)
+  })
 })
 
 describe('listen refuses to run without a live audio clock', () => {
   it('reports failure instead of finishing instantly', () => {
     const dead = new DeadClock()
-    const d = makeDriver()
+    const d = makeDriver(dead)
     const e = new GameEngine({
       clock: dead,
       requestFrame: d.requestFrame,
@@ -208,7 +147,7 @@ describe('listen refuses to run without a live audio clock', () => {
 
     // The bug: with now() stuck at 0 the scheduler computed a large negative
     // time, queued nothing, and immediately reported "Finished".
-    expect(e.startDemo()).toBe("the audio clock has not started")
+    expect(e.startDemo()).toBe('the audio clock has not started')
     expect(e.getStatus().demoPlaying).toBe(false)
 
     dead.time = 2
@@ -222,7 +161,7 @@ describe('listen refuses to run without a live audio clock', () => {
 describe('tempo control', () => {
   it('restarts scheduling at the new rate', () => {
     const clock = new FakeClock()
-    const driver = makeDriver()
+    const driver = makeDriver(clock)
     const engine = new GameEngine({
       clock,
       requestFrame: driver.requestFrame,
@@ -230,7 +169,7 @@ describe('tempo control', () => {
     })
     mount(engine)
     engine.setSong(SONG)
-    engine.setBpm(60)
+    engine.setSpeed(50) // 60 BPM: half the song's 120
     expect(engine.startDemo()).toBeNull()
 
     // At 60bpm a beat lasts a second: after the 2-beat countdown, t=0.2 at
@@ -242,9 +181,9 @@ describe('tempo control', () => {
     engine.unmount()
   })
 
-  it('stops playback so the new tempo takes effect cleanly', () => {
+  it('keeps listening through a speed change', () => {
     const clock = new FakeClock()
-    const driver = makeDriver()
+    const driver = makeDriver(clock)
     const engine = new GameEngine({
       clock,
       requestFrame: driver.requestFrame,
@@ -254,8 +193,9 @@ describe('tempo control', () => {
     engine.setSong(SONG)
     engine.startDemo()
     expect(engine.getStatus().demoPlaying).toBe(true)
-    engine.setBpm(90)
-    expect(engine.getStatus().demoPlaying).toBe(false)
+    engine.setSpeed(75)
+    expect(engine.getStatus().demoPlaying).toBe(true)
+    expect(engine.getStatus().scoreText).not.toMatch(/Stopped/)
     engine.unmount()
   })
 })

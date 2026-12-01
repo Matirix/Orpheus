@@ -1,9 +1,11 @@
+import { createSong } from './model'
 import type { Song } from './types'
 
 export const BUILTIN_SONGS: Record<string, Song> = {
-  'Ode to Joy': {
+  'Ode to Joy': createSong({
+    source: 'builtin',
     bpm: 70,
-    bar: 4,
+    bpmTrusted: true,
     parts: [
       {
         name: 'Melody',
@@ -26,10 +28,11 @@ export const BUILTIN_SONGS: Record<string, Song> = {
         ],
       },
     ],
-  },
-  'Twinkle Twinkle': {
+  }),
+  'Twinkle Twinkle': createSong({
+    source: 'builtin',
     bpm: 70,
-    bar: 4,
+    bpmTrusted: true,
     parts: [
       {
         name: 'Melody',
@@ -51,10 +54,11 @@ export const BUILTIN_SONGS: Record<string, Song> = {
         ],
       },
     ],
-  },
-  'Chords: C – F – G – C': {
+  }),
+  'Chords: C – F – G – C': createSong({
+    source: 'builtin',
     bpm: 50,
-    bar: 4,
+    bpmTrusted: true,
     parts: [
       {
         name: 'Chords',
@@ -74,5 +78,5 @@ export const BUILTIN_SONGS: Record<string, Song> = {
         ],
       },
     ],
-  },
+  }),
 }

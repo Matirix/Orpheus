@@ -1,4 +1,7 @@
-import { CANVAS, NOTE_COLORS } from './layout'
+import { CANVAS, NOTE_COLORS, firstIndex } from './layout'
+import { prepareCanvas } from './canvas'
+import type { CanvasSurface } from './canvas'
+import { SoundingIndex } from './sounding'
 
 export interface StaffNote {
   m: number
@@ -9,6 +12,7 @@ export interface StaffNote {
 
 const LINE_SPACING = 10
 const NOW_X = 110
+const CLIP_X = 78 // the scrolling part starts here, right of the clefs
 const PIXELS_PER_BEAT = 90
 const STAFF_HEIGHT = 210
 const STAFF = {
@@ -47,25 +51,40 @@ function colorFor(state: number): string {
 }
 
 export class StaffRenderer {
-  private ctx: CanvasRenderingContext2D | null = null
-  private width = 0
+  private surface: CanvasSurface | null = null
+  private notes: readonly StaffNote[] = []
+  /** Finds the notes sounding in the window, as the falling well does. */
+  private sounding = new SoundingIndex()
+  /** Start beats of the song's measures, ascending. */
+  private bars: number[] = []
 
   mount(canvas: HTMLCanvasElement, width: number, height = STAFF_HEIGHT): void {
-    canvas.width = width
-    canvas.height = height
-    this.ctx = canvas.getContext('2d')
-    this.width = width
+    this.surface = prepareCanvas(canvas, width, height)
   }
 
   unmount(): void {
-    this.ctx = null
+    this.surface = null
+    this.notes = []
+    this.sounding.build([])
+    this.bars = []
   }
 
-  draw(notes: StaffNote[], t: number, barBeats: number): void {
-    const g = this.ctx
-    if (!g) return
-    const SW = this.width
-    const SH = STAFF_HEIGHT
+  /** Notes sorted by start. Note states may change later without another call. */
+  setNotes(notes: readonly StaffNote[]): void {
+    this.notes = notes
+    this.sounding.build(notes)
+  }
+
+  setMeasures(measures: readonly { readonly startBeat: number }[]): void {
+    this.bars = measures.map((m) => m.startBeat)
+  }
+
+  draw(t: number): void {
+    const surface = this.surface
+    if (!surface) return
+    const g = surface.context
+    const SW = surface.width
+    const SH = surface.height
     g.clearRect(0, 0, SW, SH)
     g.strokeStyle = CANVAS.staffLine
     g.fillStyle = CANVAS.staffInk
@@ -91,7 +110,7 @@ export class StaffRenderer {
 
     g.save()
     g.beginPath()
-    g.rect(78, 0, SW - 78, SH)
+    g.rect(CLIP_X, 0, SW - CLIP_X, SH)
     g.clip()
     g.strokeStyle = CANVAS.playhead
     g.lineWidth = 2
@@ -101,17 +120,27 @@ export class StaffRenderer {
     g.stroke()
     g.strokeStyle = CANVAS.staffLine
     g.lineWidth = 1
-    const end = notes.reduce((a, n) => Math.max(a, n.s + n.d), 0)
-    for (let b = barBeats; b < end; b += barBeats) {
-      const x = NOW_X + (b - 0.4 - t) * PIXELS_PER_BEAT
+    // The first measure has no barline. Each barline sits 0.4 beats early, as it always has.
+    const barFrom = firstIndex(this.bars, t + 0.4 + (CLIP_X - NOW_X) / PIXELS_PER_BEAT)
+    const barTo = firstIndex(this.bars, t + 0.4 + (SW - NOW_X) / PIXELS_PER_BEAT, true)
+    for (let i = Math.max(1, barFrom); i < barTo; i++) {
+      const beat = this.bars[i]
+      if (beat === undefined) continue
+      const x = NOW_X + (beat - 0.4 - t) * PIXELS_PER_BEAT
       g.beginPath()
       g.moveTo(x, STAFF.treble.bot - 4 * LINE_SPACING)
       g.lineTo(x, STAFF.bass.bot)
       g.stroke()
     }
-    for (const n of notes) {
-      const x = NOW_X + (n.s - t) * PIXELS_PER_BEAT
-      if (x > 60 && x < SW + 20) this.drawNote(g, n, x)
+    // A note that started left of the window is drawn while it still sounds there; the clip hides its head.
+    const sounding = this.sounding.visible(
+      t + (CLIP_X - NOW_X) / PIXELS_PER_BEAT,
+      t + (SW + 20 - NOW_X) / PIXELS_PER_BEAT
+    )
+    for (const i of sounding) {
+      const n = this.notes[i]
+      if (!n) continue
+      this.drawNote(g, n, NOW_X + (n.s - t) * PIXELS_PER_BEAT)
     }
     g.restore()
   }
