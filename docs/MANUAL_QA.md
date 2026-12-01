@@ -616,7 +616,7 @@ Result:
 
 - [ ] Upload a `.wav` or `.mp3` file. The server's progress messages should appear, and the transcribed song should land in the Library and be selected. This needs `uv sync --extra ml` on the server.
 - [ ] An audio file over 15 minutes is refused, with the limit shown in the status line.
-- [ ] Uploading PDFs, images or a compressed `.mxl` shows an error message. The current app shows a generic conversion error for these; see the Legacy parity section.
+- [ ] Uploading PDFs, images or a compressed `.mxl` shows a message that says what to do instead. The iPad file picker may grey these files out; if so, check this on a computer.
 - [ ] YouTube conversion works and shows progress, and the song appears in the Library.
 
 ## Playback and Listen
@@ -769,9 +769,9 @@ This section compares the current app with `legacy/README.md` and `legacy/piano-
 - [ ] **P11 Sharps and ledger lines on the staff**
   - Legacy: `legacy/piano-learn.html` lines 302-335 (`drawStaffNote`, sharp and ledger drawing).
   - Current: `frontend/src/render/staff.ts` (ledger lines around lines 158-165; sharp sign around lines 201-205).
-- [ ] **P12 Dotted notes on the staff** - **Missing** on the simple staff
+- [ ] **P12 Dotted notes on the staff**
   - Legacy: `legacy/piano-learn.html` lines 327-330 (dot drawn for dotted notes).
-  - Current: no dot drawing in `frontend/src/render/staff.ts`. Full notation goes through Verovio (`frontend/src/render/verovio.ts`); this entry does not check Verovio's dot output by grep.
+  - Current: `frontend/src/render/staff.ts`, `drawNote` draws the dot for lengths of 1.5 and 3 beats, as legacy did. Full notation is drawn by Verovio.
 - [ ] **P13 Note-name labels on falling notes**
   - Legacy: `legacy/piano-learn.html` lines 555-558.
   - Current: `frontend/src/render/falling.ts` (note name drawn when the key is wide enough, around lines 88-90).
@@ -832,27 +832,27 @@ This section compares the current app with `legacy/README.md` and `legacy/piano-
 - [ ] **P26 Transkun as an optional transcription model** - **Missing** in the app
   - Legacy: `legacy/README.md` Run it, Optional commands (`uv run --with transkun server.py`); Features > Songs, fourth bullet.
   - Current: the backend accepts `model` = `transkun` (`backend/app/main.py`, `JobCreate`) and runs it (`backend/app/transcribe.py`, around lines 40-53). The frontend never sends a model (`frontend/src/api/youtube.ts`), so there is no choice in the app.
-- [ ] **P27 Error guidance for PDFs and images** - **Missing**
+- [ ] **P27 Error guidance for PDFs and images**
   - Legacy: `legacy/README.md` Limitations, first bullet; `legacy/piano-learn.html` line 225 (tells the user to convert with an OMR tool).
-  - Current: `frontend/src/ui/Orpheus.tsx` `handleFile` (around lines 998-1040) has no PDF or image check and shows the generic "Conversion failed" text.
-- [ ] **P28 Error guidance for compressed .mxl files** - **Missing**
+  - Current: `frontend/src/ui/Orpheus.tsx` `handleFile` tells the user to convert the file to MusicXML first. The file picker may grey these files out, so choose all files on a computer to see the message.
+- [ ] **P28 Error guidance for compressed .mxl files**
   - Legacy: `legacy/README.md` Limitations, second bullet; `legacy/piano-learn.html` line 224.
-  - Current: the README Limits section says `.mxl` is not supported (`README.md`, Limits). The app has no `.mxl` check (no match for `mxl` in `frontend/src` or `backend/app`), so the in-app message is **Missing**.
+  - Current: `frontend/src/ui/Orpheus.tsx` `handleFile` tells the user to export an uncompressed file; `README.md` Limits says the same. The file picker may grey `.mxl` out, so choose all files on a computer to see the message.
 - [ ] **P29 Videos longer than 15 minutes are rejected**
   - Legacy: `legacy/README.md` Limitations, fourth bullet.
   - Current: `backend/app/config.py` (`MAX_MINUTES = 15`); `backend/app/youtube.py` (around line 35); `backend/app/jobs.py` (`run_upload`, around line 215, for uploaded audio).
-- [ ] **P30 Solo-piano limit (vocals and drums give messy MIDI)** - partly **Missing**
+- [ ] **P30 Solo-piano limit (vocals and drums give messy MIDI)**
   - Legacy: `legacy/README.md` Limitations, third bullet.
-  - Current: `README.md` Limits, first bullet, covers the acoustic piano, chords, bass, pedalling and room noise. The vocals and drums sentence is **Missing**.
-- [ ] **P31 Detection delay: Wait mode is the better way to learn new pieces** - **Missing** in the docs
+  - Current: `README.md` Limits.
+- [ ] **P31 Detection delay: Wait mode is the better way to learn new pieces**
   - Legacy: `legacy/README.md` Limitations, third bullet (states that detection has a delay).
-  - Current: `README.md` has no statement about detection delay. Wait mode exists (P14).
-- [ ] **P32 YouTube terms notice (personal practice only)** - **Missing**
+  - Current: `README.md` Limits.
+- [ ] **P32 YouTube terms notice (personal practice only)**
   - Legacy: `legacy/README.md` Limitations, last bullet.
-  - Current: no matching notice in `README.md`.
-- [ ] **P33 Transcription device line in the terminal** - **Missing**
+  - Current: `README.md` Limits.
+- [ ] **P33 Transcription device line in the terminal**
   - Legacy: `legacy/README.md` GPU, "the terminal prints a `Transcription device:` line".
-  - Current: `backend/app/transcribe.py` chooses the device (line 31) but does not print it.
+  - Current: `backend/app/transcribe.py` `get_model` prints `Transcription device:` when the model first loads.
 
 ### Devices, setup and running
 
@@ -890,9 +890,9 @@ This section compares the current app with `legacy/README.md` and `legacy/piano-
 - [ ] **P43 Environment variable `YT_BROWSER` (browser cookies for yt-dlp)**
   - Legacy: `legacy/README.md` Configuration.
   - Current: `backend/app/youtube.py` (line 29).
-- [ ] **P44 Update yt-dlp with one command** - **Missing**
+- [ ] **P44 Update yt-dlp with one command** - changed
   - Legacy: `legacy/README.md` Run it, Optional commands (`uv run --upgrade-package yt-dlp server.py`).
-  - Current: no documented update command in `README.md` or `NOTES.md`.
+  - Current: `README.md` Limits gives the update commands (`uv lock --upgrade-package yt-dlp`, then `uv sync --extra ml`).
 
 - [ ] **P45 Detected and clicked keys light up** - changed
   - Legacy: `legacy/README.md` Features > Listening, first feature (detected notes light up); `legacy/piano-learn.html` lines 24-25 (`.white.on` and `.black.on` key colours) and line 341 (`manual`, clicked keys for testing without a mic).

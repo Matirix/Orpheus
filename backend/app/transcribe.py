@@ -29,6 +29,7 @@ def get_model():
         from piano_transcription_inference import PianoTranscription
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"Transcription device: {device}", flush=True)
         _model = PianoTranscription(
             device=device, checkpoint_path=os.environ.get("PIANO_CKPT") or None
         )

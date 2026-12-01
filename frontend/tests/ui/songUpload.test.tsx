@@ -76,6 +76,22 @@ describe('uploading a song', () => {
     expect(screen.getByText('Loaded "my-tune"')).toBeTruthy()
   })
 
+  it.each([
+    ['score.mxl', '', /Compressed \.mxl files are not supported/],
+    ['score.PDF', 'application/pdf', /PDFs and images are not supported/],
+    ['photo.heic', '', /PDFs and images are not supported/],
+    ['photo', 'image/png', /PDFs and images are not supported/],
+  ])('explains why %s cannot be loaded and saves nothing', async (name, type, message) => {
+    const fetchMock = stubFetch(songServer().handle)
+    const { container } = render(<Orpheus />)
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File([new Uint8Array([0x50, 0x4b])], name, { type })] },
+    })
+
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+  })
+
   it('does not replace a newer selection', async () => {
     const server = songServer()
     let release: () => void = () => {}

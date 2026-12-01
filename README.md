@@ -39,6 +39,12 @@ A browser-based piano practice app. It listens to you play through the microphon
 ## Limits
 
 - The app uses an acoustic piano and the microphone only. Detection can be wrong, and it is less reliable for chords, bass notes, pedalling and room noise.
+- Note detection has a short delay. Wait mode is the better way to learn a new piece.
+- Transcription is built for solo piano. Recordings with vocals or drums give messy results.
+- Audio and videos longer than 15 minutes are rejected.
+- Downloading from YouTube may go against its terms. Use it for personal practice only.
+- If YouTube downloads stop working, update yt-dlp: run `uv lock --upgrade-package yt-dlp`, then `uv sync --extra ml`.
+- PDFs and images are not supported. Convert them to MusicXML first, for example with Audiveris.
 - Draft rhythms need checking before you rely on their timing or notation.
 - Da capo (D.C.) and dal segno (D.S.) jumps and coda jumps are not played.
 - Compressed `.mxl` MusicXML files are not supported. Export the score as uncompressed `.musicxml` or `.xml`.

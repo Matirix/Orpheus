@@ -1019,6 +1019,16 @@ export function Orpheus() {
       const seq = selectionRef.current
       setBusy('Converting...')
       try {
+        if (/\.mxl$/i.test(file.name)) {
+          throw new Error(
+            'Compressed .mxl files are not supported. Export an uncompressed .musicxml file instead.'
+          )
+        }
+        if (file.type.startsWith('image/') || /\.(pdf|png|jpe?g|heic|webp|gif|tiff?)$/i.test(file.name)) {
+          throw new Error(
+            'PDFs and images are not supported. Convert them to MusicXML first, for example with Audiveris.'
+          )
+        }
         const buffer = await file.arrayBuffer()
         const name = file.name.replace(/\.[^.]+$/, '')
         if (looksLikeScore(file.name, buffer)) {
