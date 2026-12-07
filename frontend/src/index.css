@@ -14,6 +14,8 @@
   /* Derived neutrals. */
   --panel: #211b15;
   --rule: #332b23;
+  --edge: #4a4034; /* the outline of anything you can operate */
+  --radius: 8px;
   --muted: #9b9184;
   --ink: #191512;
 

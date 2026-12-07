@@ -385,6 +385,30 @@ describe('iPad layout', () => {
     expect(details.open).toBe(true)
   })
 
+  it('tucks set-and-forget controls into closed Settings', () => {
+    const { container } = render(<Orpheus />)
+    const settings = elementOf(container, 'details.settings') as HTMLDetailsElement
+    expect(settings.open).toBe(false)
+    for (const label of [/^Speed$/, /Metronome/, 'View', 'Show all 88 keys']) {
+      expect(settings.contains(screen.getByLabelText(label))).toBe(true)
+    }
+    for (const label of ['Mode', /From bar/, /To bar/]) {
+      expect(settings.contains(screen.getByLabelText(label))).toBe(false)
+    }
+    for (const name of ['Play', 'Loop']) {
+      expect(settings.contains(screen.getByRole('button', { name }))).toBe(false)
+    }
+  })
+
+  it('closes Settings for Play', async () => {
+    stubAudio()
+    const { container } = render(<Orpheus />)
+    const settings = elementOf(container, 'details.settings') as HTMLDetailsElement
+    settings.open = true
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(settings.open).toBe(false))
+  })
+
   it('keeps iPad accessibility rules', () => {
     const orpheus = readFileSync(resolve('src/ui/Orpheus.css'), 'utf8')
     const global = readFileSync(resolve('src/index.css'), 'utf8')
