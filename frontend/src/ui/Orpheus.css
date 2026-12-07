@@ -22,14 +22,22 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: clamp(12px, 2vw, 26px);
-  padding: clamp(20px, 3vh, 36px) var(--gutter) clamp(14px, 2vh, 22px);
+  padding: 14px var(--gutter) 12px;
+}
+
+.song-field {
+  margin-left: auto;
+}
+
+.song-field select {
+  max-width: min(360px, 60vw);
 }
 
 .piece {
   margin: 0;
   font-family: var(--display);
   font-weight: 400;
-  font-size: clamp(30px, 3.6vw, 48px);
+  font-size: clamp(28px, 3vw, 40px);
   line-height: 1.02;
   letter-spacing: -0.012em;
   color: var(--ivory);
@@ -59,10 +67,88 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px clamp(14px, 2vw, 26px);
-  padding: 11px var(--gutter);
+  gap: 10px clamp(14px, 2vw, 24px);
+  padding: 10px var(--gutter);
   background: var(--panel);
   border-block: 1px solid var(--rule);
+}
+
+/* The bar holds what is used while playing, in three clusters: transport, mode, loop. */
+.loop-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 4px 4px 4px 14px;
+  background: var(--case);
+  border-radius: calc(var(--radius) + 4px);
+}
+
+/* The speed-up choice only matters while Loop is on. */
+.loop-group .btn[aria-pressed='false'] + .check {
+  display: none;
+}
+
+.settings {
+  margin-left: auto;
+}
+
+.settings > summary {
+  display: inline-flex;
+  align-items: center;
+  list-style: none;
+}
+
+.settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings[open] > summary {
+  border-color: var(--ivory);
+  background: rgba(248, 245, 238, 0.12);
+}
+
+/* Drops over the instrument from the bar, so opening it moves nothing. Scrolls on a short screen. */
+
+.settings-body {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  padding: 4px var(--gutter) 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--edge);
+  box-shadow: 0 18px 30px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 12px;
+  max-height: 55svh;
+  overflow-y: auto;
+}
+
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 14px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+}
+
+.group > legend {
+  padding: 0 6px;
+  font-family: var(--display);
+  font-size: 17px;
+  color: var(--ivory);
+}
+
+/* A song with one hand or part has nothing to choose. */
+.group:not(:has(> :not(legend))) {
+  display: none;
 }
 
 /* Imports sit in a closed-by-default Library, away from the practice controls. */
@@ -143,7 +229,6 @@
 .actions {
   display: flex;
   gap: 8px;
-  margin-left: auto;
 }
 
 select {
@@ -157,8 +242,8 @@ select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239b9184' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
-  border: 1px solid var(--rule);
-  border-radius: 3px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
   cursor: pointer;
 }
 
@@ -219,8 +304,8 @@ input[type='file']::file-selector-button {
   font-size: 13px;
   color: var(--ivory);
   background: transparent;
-  border: 1px solid var(--rule);
-  border-radius: 3px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
   cursor: pointer;
 }
 
@@ -235,8 +320,8 @@ input[type='url'] {
   font-size: 16px;
   color: var(--ivory);
   background-color: var(--ink);
-  border: 1px solid var(--rule);
-  border-radius: 3px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
 }
 
 input[type='url']::placeholder {
@@ -260,8 +345,8 @@ input[type='url']:disabled {
   font-weight: 500;
   color: var(--ivory);
   background: transparent;
-  border: 1px solid var(--rule);
-  border-radius: 3px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -284,7 +369,7 @@ input[type='url']:disabled {
 
 .btn:disabled:hover {
   background: transparent;
-  border-color: var(--rule);
+  border-color: var(--edge);
 }
 
 .btn--primary {
@@ -292,6 +377,11 @@ input[type='url']:disabled {
   background: var(--ivory);
   border-color: var(--ivory);
   font-weight: 600;
+}
+
+.actions .btn--primary {
+  min-width: 112px;
+  font-size: 16px;
 }
 
 .btn--primary:hover {
@@ -419,7 +509,7 @@ input[type='url']:disabled {
 /* ── the instrument ───────────────────────────────────────────────────── */
 
 .instrument {
-  margin-top: clamp(10px, 1.8vh, 18px);
+  margin-top: 4px;
   /* At least a gutter each side of every area, so the keys never touch the screen edge. */
   padding-inline: var(--gutter);
   /* one horizontal scroll for manuscript, well and keys, so the three stay
@@ -435,6 +525,7 @@ input[type='url']:disabled {
 
 .staff-canvas {
   display: block;
+  border-radius: var(--radius) var(--radius) 0 0;
   background: var(--paper);
 }
 
@@ -471,6 +562,7 @@ input[type='url']:disabled {
 
 .score-host {
   background: var(--paper);
+  border-radius: var(--radius) var(--radius) 0 0;
 }
 
 /* the felt strip: the material line between the score and the instrument */

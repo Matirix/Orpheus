@@ -269,6 +269,7 @@ export function Orpheus() {
   const scoreHostRef = useRef<HTMLDivElement | null>(null)
   const scoreViewRef = useRef<ScoreView | null>(null)
   const libraryRef = useRef<HTMLDetailsElement | null>(null)
+  const settingsRef = useRef<HTMLDetailsElement | null>(null)
   // One lock for the page. It is created in state so StrictMode's second render does not start a second one.
   const [wakeLock] = useState(() => new ScreenWakeLock(undefined, undefined, setWakeState))
 
@@ -532,9 +533,10 @@ export function Orpheus() {
 
   useEffect(() => () => wakeLock.dispose(), [wakeLock])
 
-  // The library closes while a run or Listen is going, unless the user is working in it.
+  // Starting a run or Listen closes Settings, which would cover the instrument, and the library unless in use.
   useEffect(() => {
     if (!(status.playRunning || status.demoPlaying)) return
+    if (settingsRef.current) settingsRef.current.open = false
     if (libraryRef.current?.contains(document.activeElement)) return
     setLibraryOpen(false)
   }, [status.playRunning, status.demoPlaying])
@@ -1097,11 +1099,7 @@ export function Orpheus() {
         <p className={ALERT_RE.test(scoreText) ? 'score score--alert' : 'score'}>
           {scoreText || ' '}
         </p>
-      </header>
-
-      {/* The practice bar stays at the top while the page scrolls. */}
-      <div className="controls" ref={controlsRef}>
-        <label className="field">
+        <label className="field song-field">
           Song
           <select value={selectedId} onChange={(e) => selectSong(e.target.value)}>
             {entries.map((entry) => (
@@ -1111,6 +1109,10 @@ export function Orpheus() {
             ))}
           </select>
         </label>
+      </header>
+
+      {/* The practice bar stays at the top while the page scrolls. */}
+      <div className="controls" ref={controlsRef}>
         <div className="actions">
           <button
             type="button"
@@ -1136,56 +1138,87 @@ export function Orpheus() {
             <option value="wait">Wait for you</option>
           </select>
         </label>
-        <PracticeControls
-          options={practiceOpts}
-          selectedKey={practiceKey}
-          otherNotes={otherNotes}
-          mode={mode}
-          disabled={status.playRunning || status.demoPlaying}
-          onSelect={selectPractice}
-          onOtherNotes={changeOtherNotes}
-        />
-        <LoopControls
-          measures={loaded?.song.measures ?? []}
-          first={loopFirst}
-          last={loopLast}
-          enabled={loopOn}
-          rampEnabled={rampOn}
-          disabled={status.playRunning || status.demoPlaying || songLoading || busy !== ''}
-          error={loopError}
-          onChange={(first, last) => {
-            setLoopFirst(first)
-            setLoopLast(last)
-            applyLoop(first, last, loopOn, rampOn)
+        <div className="loop-group">
+          <LoopControls
+            measures={loaded?.song.measures ?? []}
+            first={loopFirst}
+            last={loopLast}
+            enabled={loopOn}
+            rampEnabled={rampOn}
+            disabled={status.playRunning || status.demoPlaying || songLoading || busy !== ''}
+            error={loopError}
+            onChange={(first, last) => {
+              setLoopFirst(first)
+              setLoopLast(last)
+              applyLoop(first, last, loopOn, rampOn)
+            }}
+            onEnabled={(on) => {
+              setLoopOn(on)
+              applyLoop(loopFirst, loopLast, on, rampOn)
+            }}
+            onRamp={(ramp) => {
+              setRampOn(ramp)
+              applyLoop(loopFirst, loopLast, loopOn, ramp)
+            }}
+          />
+        </div>
+        {/* Set-and-forget choices. Closed, not unmounted: the engine holds the beat light. */}
+        <details
+          className="settings"
+          ref={settingsRef}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') e.currentTarget.open = false
           }}
-          onEnabled={(on) => {
-            setLoopOn(on)
-            applyLoop(loopFirst, loopLast, on, rampOn)
-          }}
-          onRamp={(ramp) => {
-            setRampOn(ramp)
-            applyLoop(loopFirst, loopLast, loopOn, ramp)
-          }}
-        />
-        <TempoControls
-          speed={status.speed}
-          bpm={loaded?.song.bpm ?? 0}
-          bpmTrusted={loaded?.song.bpmTrusted ?? false}
-          metronome={metronome}
-          mode={mode}
-          disabled={loaded === null}
-          lampRef={lampRef}
-          onSpeed={(percent) => engine.setSpeed(percent)}
-          onMetronome={changeMetronome}
-        />
-        <label className="field">
-          View
-          <select value={view} onChange={(e) => changeView(e.target.value as ViewChoice)}>
-            <option value="both">Score and falling notes</option>
-            <option value="score">Score</option>
-            <option value="falling">Falling notes</option>
-          </select>
-        </label>
+        >
+          <summary className="btn">Settings</summary>
+          <div className="settings-body">
+            <fieldset className="group">
+              <legend>Tempo</legend>
+              <TempoControls
+                speed={status.speed}
+                bpm={loaded?.song.bpm ?? 0}
+                bpmTrusted={loaded?.song.bpmTrusted ?? false}
+                metronome={metronome}
+                mode={mode}
+                disabled={loaded === null}
+                lampRef={lampRef}
+                onSpeed={(percent) => engine.setSpeed(percent)}
+                onMetronome={changeMetronome}
+              />
+            </fieldset>
+            <fieldset className="group">
+              <legend>Parts</legend>
+              <PracticeControls
+                options={practiceOpts}
+                selectedKey={practiceKey}
+                otherNotes={otherNotes}
+                mode={mode}
+                disabled={status.playRunning || status.demoPlaying}
+                onSelect={selectPractice}
+                onOtherNotes={changeOtherNotes}
+              />
+            </fieldset>
+            <fieldset className="group">
+              <legend>Display</legend>
+              <label className="field">
+                View
+                <select value={view} onChange={(e) => changeView(e.target.value as ViewChoice)}>
+                  <option value="both">Score and falling notes</option>
+                  <option value="score">Score</option>
+                  <option value="falling">Falling notes</option>
+                </select>
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={fullKeyboard}
+                  onChange={(e) => changeFullKeyboard(e.target.checked)}
+                />
+                Show all 88 keys
+              </label>
+            </fieldset>
+          </div>
+        </details>
       </div>
 
       {/* Imports only. Closed by default once the library has saved songs, and closed by a run. */}
@@ -1375,16 +1408,6 @@ export function Orpheus() {
               </button>
             </>
           )}
-        </div>
-        <div className="display">
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={fullKeyboard}
-              onChange={(e) => changeFullKeyboard(e.target.checked)}
-            />
-            Show all 88 keys
-          </label>
         </div>
         <details className="details">
           <summary>Input detail</summary>
