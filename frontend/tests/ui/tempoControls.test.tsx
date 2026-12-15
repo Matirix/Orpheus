@@ -27,7 +27,6 @@ function props(overrides: Partial<TempoControlsProps> = {}): TempoControlsProps 
     metronome: 'off',
     mode: 'timed',
     disabled: false,
-    lampRef: vi.fn(),
     onSpeed: vi.fn(),
     onMetronome: vi.fn(),
     ...overrides,
@@ -137,17 +136,5 @@ describe('tempo controls', () => {
     for (const name of ['50%', '75%', '100%']) {
       expect(screen.getByRole('button', { name })).toHaveClass('btn')
     }
-  })
-
-  it('places the beat light outside the accessibility tree and reports it to the parent', () => {
-    const lampRef = vi.fn()
-    const { container, unmount } = render(<TempoControls {...props({ lampRef })} />)
-    const lamp = container.querySelector('.beat-lamp')
-    expect(lamp).not.toBeNull()
-    expect(lamp?.getAttribute('aria-hidden')).toBe('true')
-    expect(lampRef).toHaveBeenLastCalledWith(lamp)
-
-    unmount()
-    expect(lampRef).toHaveBeenLastCalledWith(null)
   })
 })

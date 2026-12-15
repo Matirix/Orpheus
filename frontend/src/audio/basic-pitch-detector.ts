@@ -41,6 +41,7 @@ const DETECTION_STOPPED =
 /** A provisional hit within this time of a Basic Pitch onset of the same pitch is already confirmed. */
 const CONFIRM_WINDOW_S = 0.15
 /** How much Basic Pitch onset history is kept for that check. */
+const EXPECTED_MEMORY_S = 1.5
 const ONSET_MEMORY_S = 1
 /** Provisional feedback is unreliable above this sample rate, so only Basic Pitch runs there. */
 const EXPECTED_MAX_RATE = 48000
@@ -74,6 +75,8 @@ interface Capture {
   confirmed: NoteOnEvent[]
   /** Time of the newest Basic Pitch onset in this run. */
   newestOnset: number
+  /** Low notes heard an octave up, while their keys are still lit. */
+  readonly lowered: Set<number>
 }
 
 /** Adds cb to the set and returns the function that removes only that callback. */
@@ -153,6 +156,8 @@ export class BasicPitchDetector implements NoteDetector {
   private settings: DetectorSettings = { ...DEFAULT_DETECTOR_SETTINGS }
   /** The latest expected pitches. Kept even before Play, and sent to the worklet when it loads. */
   private expected: number[] = []
+  /** When each pitch last left the expected list. */
+  private readonly droppedAt = new Map<number, number>()
   private expectedWarned = false
 
   constructor(model: PitchModel = new PitchModel()) {
@@ -185,6 +190,7 @@ export class BasicPitchDetector implements NoteDetector {
       expectedNode: null,
       confirmed: [],
       newestOnset: -Infinity,
+      lowered: new Set(),
     }
     this.capture = capture
     this.failedPasses = 0
@@ -319,6 +325,13 @@ export class BasicPitchDetector implements NoteDetector {
       source: 'expected',
       provisional: true,
     })
+  }
+
+  /** Detection runs behind the player, so a note that just stopped being expected still counts. */
+  private recentlyExpected(now: number): Set<number> {
+    const wanted = new Set(this.expected)
+    for (const [midi, time] of this.droppedAt) if (time > now - EXPECTED_MEMORY_S) wanted.add(midi)
+    return wanted
   }
 
   private assertCurrent(id: number): void {
@@ -472,6 +485,8 @@ export class BasicPitchDetector implements NoteDetector {
         onsets: output.onsets,
         startTime: snap.startTime,
         capturedFrom: snap.capturedFrom,
+        samples: snap.samples,
+        expected: this.recentlyExpected(capture.ctx.currentTime),
       },
       this.settings.onsetThreshold,
       EDGE_LAG_FRAMES[this.settings.speed]
@@ -488,6 +503,7 @@ export class BasicPitchDetector implements NoteDetector {
       capture.confirmed = capture.confirmed.filter((c) => c.time >= cutoff)
     }
     this.publish(id, capture, update.progress)
+    for (const midi of update.lowered) capture.lowered.add(midi)
 
     let peak = 0
     for (const v of output.onsets) peak = Math.max(peak, v)
@@ -498,7 +514,7 @@ export class BasicPitchDetector implements NoteDetector {
     }
     this.peakProb = this.peakAt(snap.endTime)
     if (this.runId !== id) return
-    this.lightKeys(output.frames)
+    this.lightKeys(output.frames, capture.lowered)
     this.schedule(capture, 0)
   }
 
@@ -508,7 +524,7 @@ export class BasicPitchDetector implements NoteDetector {
     return this.peakValue * Math.min(1, Math.max(0, fraction))
   }
 
-  private lightKeys(frames: Float32Array): void {
+  private lightKeys(frames: Float32Array, lowered: Set<number>): void {
     const [back = 0, count = 0] = READBACK[this.settings.speed] ?? []
     const end = MODEL_FRAMES - back
     const start = Math.max(0, end - count)
@@ -521,6 +537,11 @@ export class BasicPitchDetector implements NoteDetector {
           lit.add(p + MODEL_LOW_MIDI)
         }
       }
+    }
+    // A corrected note lights its own key instead of the octave above, while the model still hears it.
+    for (const low of lowered) {
+      if (lit.delete(low + 12)) lit.add(low)
+      else lowered.delete(low)
     }
     this.sendNotes(lit)
   }
@@ -584,6 +605,8 @@ export class BasicPitchDetector implements NoteDetector {
   }
 
   setExpected(midis: readonly number[]): void {
+    const now = this.capture?.ctx.currentTime ?? 0
+    for (const midi of this.expected) this.droppedAt.set(midi, now)
     this.expected = [...midis]
     this.postToExpected({ type: 'expected', midis: [...midis] })
   }

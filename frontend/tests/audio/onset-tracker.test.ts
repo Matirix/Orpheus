@@ -330,3 +330,56 @@ describe('OnsetTracker', () => {
     expect(again.process(window, 0.5, 4).events).toHaveLength(1)
   })
 })
+
+describe('a low note heard an octave up', () => {
+  const samples = (length: number) =>
+    Float32Array.from({ length }, (_, i) => {
+      let sum = 0
+      // B1: every harmonic of 61.7 Hz
+      for (let h = 1; h <= 10; h++) sum += Math.sin((2 * Math.PI * h * 61.735 * i) / 22050) / h
+      return sum / 4
+    })
+  const onsets = (frame: number) => {
+    const grid = new Float32Array(172 * 88)
+    grid[frame * 88 + (47 - 21)] = 0.9 // the model says B2
+    return grid
+  }
+
+  it('adds the low note, and marks both as unsure', () => {
+    const tracker = new OnsetTracker()
+    const out = tracker.process(
+      { onsets: onsets(60), startTime: 0, capturedFrom: 0, samples: samples(43844), expected: new Set([35]) },
+      0.5,
+      4
+    )
+    expect(out.events.map((e) => e.midi)).toEqual([35, 47])
+    expect(out.events.every((e) => e.confidence < 0.7)).toBe(true)
+  })
+
+  it('leaves a note that was not asked for', () => {
+    const out = new OnsetTracker().process(
+      { onsets: onsets(60), startTime: 0, capturedFrom: 0, samples: samples(43844), expected: new Set([47]) },
+      0.5,
+      4
+    )
+    expect(out.events.map((e) => e.midi)).toEqual([47])
+  })
+
+  it('waits for enough audio after the onset', () => {
+    const tracker = new OnsetTracker()
+    const audio = samples(43844)
+    const first = tracker.process(
+      { onsets: onsets(165), startTime: 0, capturedFrom: 0, samples: audio, expected: new Set([35]) },
+      0.5,
+      4
+    )
+    expect(first.events).toEqual([])
+    // the next window starts 30 frames later
+    const next = tracker.process(
+      { onsets: onsets(135), startTime: (30 * 256) / 22050, capturedFrom: 0, samples: audio, expected: new Set([35]) },
+      0.5,
+      4
+    )
+    expect(next.events.map((e) => e.midi)).toEqual([35, 47])
+  })
+})

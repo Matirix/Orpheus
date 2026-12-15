@@ -1,4 +1,5 @@
 import type { DetectionProgress, NoteOnEvent } from './events'
+import { HIGHEST_FOLDED_MIDI, LOWEST_FOLDED_MIDI, OCTAVE_WINDOW, hasLowNote } from './octave'
 import {
   MODEL_FRAMES,
   MODEL_HOP,
@@ -21,6 +22,9 @@ export function needsPass(lastLoud: number, finalizedUntil: number): boolean {
   return lastLoud > finalizedUntil + TOLERANCE_S
 }
 
+/** Below UNSURE_CONFIDENCE, so whichever note of an octave pair is wrong is not counted as a mistake. */
+const OCTAVE_CONFIDENCE = 0.6
+
 /** Recent event times are kept for this long behind the watermark. */
 const RECENT_S = 1
 
@@ -28,10 +32,14 @@ export interface OnsetWindow {
   readonly onsets: Float32Array // 172 x 88, row-major
   readonly startTime: number // audio time of frame 0
   readonly capturedFrom: number // start of continuous capture
+  readonly samples?: Float32Array // the audio from startTime, for the octave check
+  /** Notes the player is being asked for. Only these are ever moved down an octave. */
+  readonly expected?: ReadonlySet<number>
 }
 export interface TrackerUpdate {
   readonly events: NoteOnEvent[]
   readonly progress: DetectionProgress
+  readonly lowered: number[] // low notes the model reported an octave up
 }
 
 /** Turns onset frames into note events, each sent once, and tracks how far the audio is final. */
@@ -65,7 +73,16 @@ export class OnsetTracker {
 
     const lower = Math.max(from, safeStart)
     const events: NoteOnEvent[] = []
-    for (let k = 0; k <= lastFrame; k++) {
+    const lowered: number[] = []
+    let heldAt = Infinity
+    const emit = (midi: number, time: number, confidence: number) => {
+      const times = this.recent.get(midi) ?? []
+      if (times.some((t) => Math.abs(time - t) < DEDUPE_S)) return
+      times.push(time)
+      this.recent.set(midi, times)
+      events.push({ midi, time, confidence, source: 'mic', provisional: false })
+    }
+    scan: for (let k = 0; k <= lastFrame; k++) {
       const time = frameTime(window, k)
       if (time < lower - TOLERANCE_S || time <= from + TOLERANCE_S) continue
       for (let p = 0; p < MODEL_PITCHES; p++) {
@@ -80,24 +97,31 @@ export class OnsetTracker {
           continue
         }
         const midi = p + MODEL_LOW_MIDI
-        const times = this.recent.get(midi) ?? []
-        if (times.some((t) => Math.abs(time - t) < DEDUPE_S)) continue
-        times.push(time)
-        this.recent.set(midi, times)
-        events.push({
-          midi,
-          time,
-          confidence: Math.min(1, value),
-          source: 'mic',
-          provisional: false,
-        })
+        const low = midi - 12
+        let confidence = Math.min(1, value)
+        // Chords can look like a low note in the audio, so it must also be one that was asked for.
+        if (window.samples && window.expected?.has(low) && low >= LOWEST_FOLDED_MIDI && low <= HIGHEST_FOLDED_MIDI) {
+          const start = Math.round((time - window.startTime) * MODEL_SAMPLE_RATE)
+          // Not enough audio after the onset yet: leave it for the next pass.
+          if (start + OCTAVE_WINDOW > window.samples.length) {
+            heldAt = time
+            break scan
+          }
+          if (hasLowNote(window.samples, start, low)) {
+            confidence = Math.min(confidence, OCTAVE_CONFIDENCE)
+            lowered.push(low)
+            emit(low, time, confidence)
+          }
+        }
+        emit(midi, time, confidence)
       }
     }
 
-    const reached = Math.max(from, gap ? safeStart : from, lastTime - OVERLAP_S)
+    // A held onset stays just ahead of the watermark, so it is scanned again.
+    const reached = Math.max(from, gap ? safeStart : from, Math.min(lastTime - OVERLAP_S, heldAt - 2 * TOLERANCE_S))
     this.finalizedUntil = reached
     this.prune()
-    return { events, progress: { finalizedUntil: reached, gap } }
+    return { events, lowered, progress: { finalizedUntil: reached, gap } }
   }
 
   /** There was no unscanned sound up to `time`. */
