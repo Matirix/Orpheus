@@ -6,7 +6,7 @@ A browser-based piano practice app. It listens to you play through the microphon
 
 - **Detection:** each strike is scored by when it was played, so repeated notes do not need silence between them. The model runs once per pass, and expected notes can light up before they are confirmed.
 - **Microphone setup:** guided steps set the silence gate and timing correction, saved for each microphone.
-- **Practice:** choose a hand or part and what happens to the other notes, loop bars, change the speed, and use a metronome. Wait mode moves on when you play the right notes.
+- **Practice:** choose a hand or part and what happens to the other notes, loop bars, change the speed, and use a metronome. Wait mode moves on when you play the right notes. Space plays, then pauses and resumes from the same spot (Play and Listen both have a Pause button). With Loop on, both repeat the chosen bars until stopped. Each song keeps its loop and speed.
 - **Results:** see correct, early, late, missed and extra notes, then practise your weak bars.
 - **Scores:** MusicXML songs show full notation with zoom. Recordings become draft scores, and you can correct their rhythm and hands.
 - **iPad:** a layout for both orientations, and the screen stays awake during Play where the browser allows it.

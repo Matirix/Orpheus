@@ -369,7 +369,7 @@ describe('loops', () => {
     expect(running.engine.getLoop()).toBeNull()
   })
 
-  it('listens to the selected range once', () => {
+  it('listens to the selected range, over and over', () => {
     const notes = [
       { midi: 60, startBeat: 0, beats: 1 },
       { midi: 64, startBeat: 4, beats: 1 },
@@ -382,12 +382,14 @@ describe('loops', () => {
     // the notes are reached in turn, as they would be in a real frame sequence
     at(1.9, clock, driver)
     at(2.8, clock, driver)
-    at(20, clock, driver)
+    at(4.1, clock, driver)
     const freqs = clock.played.map((p) => Math.round(p.freq))
-    expect(freqs).toEqual([Math.round(midiToFrequency(64)), Math.round(midiToFrequency(67))])
+    const pass = [Math.round(midiToFrequency(64)), Math.round(midiToFrequency(67))]
+    expect(freqs.slice(0, 2)).toEqual(pass)
+    expect(freqs[2]).toBe(pass[0])
     // the note that runs past the loop's end is cut there: beat 6 to beat 8 is 1 s at 120 BPM
     expect(clock.played[1]?.duration).toBeCloseTo(1, 6)
-    expect(engine.getStatus().scoreText).toBe('Finished')
+    expect(engine.getStatus().demoPlaying).toBe(true)
   })
 
   it('keeps the status text during count-ins', () => {

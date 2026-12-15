@@ -26,6 +26,11 @@ export class SongClock {
     else this.segments.push(segment)
   }
 
+  /** Moves the whole timeline later, after a pause. */
+  shift(seconds: number): void {
+    this.segments = this.segments.map((s) => ({ ...s, time: s.time + seconds }))
+  }
+
   /** Before the first segment, continue its line backwards. */
   beatAt(time: number): number {
     let seg = this.segments[0]

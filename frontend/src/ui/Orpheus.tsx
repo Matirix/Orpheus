@@ -23,6 +23,7 @@ import { LoopControls } from './controls/LoopControls'
 import { TempoControls } from './controls/TempoControls'
 import type { MetronomeMode } from '../game/metronome'
 import { DEFAULT_RAMP, isValidLoop, rangeFromMeasures } from '../game/loop'
+import { readSetup, saveSetup, type PracticeSetup } from './practice-setup'
 import './Orpheus.css'
 
 const BUILTIN_PREFIX = 'builtin:'
@@ -34,20 +35,32 @@ interface LoadedSong {
   song: Song
 }
 
+/** Gives the engine the song's saved loop and speed, and returns what it accepted. */
+function restoreSetup(engine: GameEngine, id: string, song: Song): PracticeSetup {
+  const setup = readSetup(id, song.measures.length)
+  const range = setup.loop ? rangeFromMeasures(song, setup.first, setup.last) : null
+  const loop = range !== null && isValidLoop(song, range)
+  if (loop) engine.setLoop(range, setup.ramp ? DEFAULT_RAMP : null)
+  engine.setSpeed(setup.speed)
+  return { ...setup, loop, speed: engine.getSpeed() }
+}
+
 /** The clock and the engine must be the same instance pair. The first built-in song is set up here. */
 function createEnginePair(): {
   clock: ToneAudioClock
   engine: GameEngine
   initial: LoadedSong | null
+  setup: PracticeSetup | null
 } {
   const clock = new ToneAudioClock()
   const engine = new GameEngine({ clock })
   engine.setFullKeyboard(readFullKeyboard())
   const title = Object.keys(BUILTIN_SONGS)[0]
   const song = title === undefined ? undefined : BUILTIN_SONGS[title]
-  if (!title || !song) return { clock, engine, initial: null }
+  if (!title || !song) return { clock, engine, initial: null, setup: null }
   engine.setSong(song)
-  return { clock, engine, initial: { id: BUILTIN_PREFIX + title, song } }
+  const id = BUILTIN_PREFIX + title
+  return { clock, engine, initial: { id, song }, setup: restoreSetup(engine, id, song) }
 }
 
 function isBuiltin(id: string): boolean {
@@ -186,25 +199,26 @@ function connectDetector(detector: NoteDetector, engine: GameEngine): void {
 
 export function Orpheus() {
   const [mode, setMode] = useState<Mode>('timed')
+  // Held as one state object, not a useMemo + ref: React re-runs the factory
+  // under StrictMode, and a ref written during render keeps the *discarded*
+  // clock while the engine keeps its own — so priming the ref primed the wrong
+  // clock and Listen never played.
+  const [{ clock, engine, initial, setup }] = useState(createEnginePair)
+
   const [status, setStatus] = useState<EngineStatus>({
     demoPlaying: false,
+    paused: false,
     playRunning: false,
     scoreText: '',
     diagnostics: EMPTY_DIAGNOSTICS,
     lap: 0,
-    speed: 100,
+    speed: engine.getSpeed(),
   })
   const [busy, setBusy] = useState('')
   // Kept apart from `busy`: a conversion or an upload transcription runs for
   // minutes, and Play/Listen stay usable throughout.
   const [ytUrl, setYtUrl] = useState('')
   const [converting, setConverting] = useState('')
-
-  // Held as one state object, not a useMemo + ref: React re-runs the factory
-  // under StrictMode, and a ref written during render keeps the *discarded*
-  // clock while the engine keeps its own — so priming the ref primed the wrong
-  // clock and Listen never played.
-  const [{ clock, engine, initial }] = useState(createEnginePair)
 
   // The song menu lists library ids. Built-in songs are always there; saved ones come from the server.
   const [entries, setEntries] = useState<LibraryEntry[]>(() => library.builtins())
@@ -223,10 +237,10 @@ export function Orpheus() {
   const [otherNotes, setOtherNotesState] = useState<OtherNotes>('show')
   const [playNotice, setPlayNotice] = useState('')
   // The loop: measure indexes, and whether it and its speed-up are on.
-  const [loopFirst, setLoopFirst] = useState(0)
-  const [loopLast, setLoopLast] = useState(() => Math.min(3, (initial?.song.measures.length ?? 1) - 1))
-  const [loopOn, setLoopOn] = useState(false)
-  const [rampOn, setRampOn] = useState(false)
+  const [loopFirst, setLoopFirst] = useState(setup?.first ?? 0)
+  const [loopLast, setLoopLast] = useState(setup?.last ?? 0)
+  const [loopOn, setLoopOn] = useState(setup?.loop ?? false)
+  const [rampOn, setRampOn] = useState(setup?.ramp ?? false)
   const [loopError, setLoopError] = useState('')
   // The score is loading, shown, or replaced by the simple staff (no notation, or a score that failed).
   const [scorePhase, setScorePhase] = useState<'loading' | 'notation' | 'simple'>('simple')
@@ -304,6 +318,11 @@ export function Orpheus() {
   }, [refreshList])
 
   useEffect(() => engine.subscribe(setStatus), [engine])
+
+  useEffect(() => {
+    if (!loaded) return
+    saveSetup(loaded.id, { first: loopFirst, last: loopLast, loop: loopOn, ramp: rampOn, speed: status.speed })
+  }, [loaded, loopFirst, loopLast, loopOn, rampOn, status.speed])
 
   useEffect(() => {
     aliveRef.current = true
@@ -411,15 +430,6 @@ export function Orpheus() {
     [changeOtherNotes, otherNotes]
   )
 
-  /** A new song starts with its first bars (through bar 4, or the last bar) and no loop. */
-  const resetLoopFor = useCallback((song: Song) => {
-    setLoopFirst(0)
-    setLoopLast(Math.min(3, song.measures.length - 1))
-    setLoopOn(false)
-    setRampOn(false)
-    setLoopError('')
-  }, [])
-
   /** Gives the engine the chosen bars, or none. Speed-up only with the loop. */
   const applyLoop = useCallback(
     (first: number, last: number, on: boolean, ramp: boolean) => {
@@ -446,11 +456,18 @@ export function Orpheus() {
       // The engine forgets its practice choices and loop with the old score, so the controls go back too.
       setPracticeKey('all')
       setOtherNotesState('show')
-      resetLoopFor(song)
+      const saved = restoreSetup(engine, id, song)
+      setLoopFirst(saved.first)
+      setLoopLast(saved.last)
+      setLoopOn(saved.loop)
+      setRampOn(saved.ramp)
+      setLoopError('')
+      // The engine does not announce the speed it resets for a new song.
+      setStatus((s) => ({ ...s, speed: saved.speed }))
       setLoaded({ id, song })
       setSongLoading(false)
     },
-    [engine, resetLoopFor]
+    [engine]
   )
 
   /**
@@ -506,6 +523,8 @@ export function Orpheus() {
     engine.stopPlay()
     engine.stopDemo()
     releaseMic()
+    // A changed score can move the bars, so the saved loop no longer means the same notes.
+    saveSetup(id)
     applySong(id, song)
   }, [applySong, engine, releaseMic])
 
@@ -545,7 +564,8 @@ export function Orpheus() {
   useEffect(() => {
     const onVisibility = () => {
       if (!document.hidden) return
-      if (engine.getStatus().playRunning) {
+      // A paused run stays where it is: its clock is already stopped.
+      if (engine.getStatus().playRunning && !engine.getStatus().paused) {
         engine.abortRun('Paused because the app was in the background. Press Play to start again.')
       }
       releaseMic()
@@ -915,6 +935,25 @@ export function Orpheus() {
   }, [engine, loaded, mode, releaseMic, startPlayRun, status.playRunning])
 
 
+  const playDisabled = (busy !== '' && busy !== REQUESTING_MIC) || loaded === null
+
+  // Space plays, pauses and resumes, unless a control has the focus and Space already means something there.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && settingsRef.current) settingsRef.current.open = false
+      if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      const target = e.target as Element
+      if (target.closest('input, select, textarea, button, summary, a, [contenteditable]')) return
+      e.preventDefault() // or the page scrolls
+      const now = engine.getStatus()
+      if (now.paused) engine.resume()
+      else if (now.playRunning || now.demoPlaying) engine.pause()
+      else if (!playDisabled) void handlePlay()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [engine, handlePlay, playDisabled])
+
   /**
    * The weak-bar button: loops the range in Timed mode and starts Play from the tap.
    * Ignored while a song loads, or for an empty range.
@@ -1112,13 +1151,22 @@ export function Orpheus() {
       </header>
 
       {/* The practice bar stays at the top while the page scrolls. */}
-      <div className="controls" ref={controlsRef}>
+      <div
+        className="controls"
+        ref={controlsRef}
+        // A mouse or touch press gives the focus back, so Space still plays. Keyboard presses (detail 0) keep it.
+        onClick={(e) => {
+          const pressed = (e.target as Element).closest<HTMLElement>('button, summary')
+          if (e.detail > 0) pressed?.blur()
+        }}
+      >
         <div className="actions">
           <button
             type="button"
             className="btn btn--primary"
             onClick={() => void handlePlay()}
-            disabled={(busy !== '' && busy !== REQUESTING_MIC) || loaded === null}
+            disabled={playDisabled}
+            aria-keyshortcuts="Space"
           >
             {status.playRunning || busy === REQUESTING_MIC ? 'Stop' : 'Play'}
           </button>
@@ -1130,6 +1178,11 @@ export function Orpheus() {
           >
             {status.demoPlaying ? 'Stop' : 'Listen'}
           </button>
+          {(status.playRunning || status.demoPlaying) && (
+            <button type="button" className="btn" onClick={() => (status.paused ? engine.resume() : engine.pause())}>
+              {status.paused ? 'Resume' : 'Pause'}
+            </button>
+          )}
         </div>
         <label className="field">
           Mode
@@ -1138,6 +1191,7 @@ export function Orpheus() {
             <option value="wait">Wait for you</option>
           </select>
         </label>
+        <span className="beat-lamp" ref={lampRef} hidden={metronome === 'off'} aria-hidden="true" />
         <div className="loop-group">
           <LoopControls
             measures={loaded?.song.measures ?? []}
@@ -1162,15 +1216,11 @@ export function Orpheus() {
             }}
           />
         </div>
-        {/* Set-and-forget choices. Closed, not unmounted: the engine holds the beat light. */}
-        <details
-          className="settings"
-          ref={settingsRef}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') e.currentTarget.open = false
-          }}
-        >
-          <summary className="btn">Settings</summary>
+        {/* Set-and-forget choices. Closed, not unmounted. */}
+        <details className="settings" ref={settingsRef}>
+          <summary className="btn">
+            {status.speed === 100 ? 'Settings' : `Settings (speed ${status.speed}%)`}
+          </summary>
           <div className="settings-body">
             <fieldset className="group">
               <legend>Tempo</legend>
@@ -1181,7 +1231,6 @@ export function Orpheus() {
                 metronome={metronome}
                 mode={mode}
                 disabled={loaded === null}
-                lampRef={lampRef}
                 onSpeed={(percent) => engine.setSpeed(percent)}
                 onMetronome={changeMetronome}
               />

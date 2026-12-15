@@ -64,6 +64,7 @@ export interface RunLog {
 
 export interface EngineStatus {
   demoPlaying: boolean
+  paused: boolean
   playRunning: boolean
   scoreText: string
   diagnostics: Diagnostics
@@ -241,6 +242,10 @@ export class GameEngine {
   private runLapCount = 0
 
   private demoPlaying = false
+  /** Audio time the run or Listen was paused at, or null. */
+  private pausedAt: number | null = null
+  /** Strikes played before this were made during a pause. */
+  private resumedAt = -Infinity
   private demoNotes: PlayableNote[] = []
   private demoStart = 0
   private demoEnd = 0
@@ -450,6 +455,44 @@ export class GameEngine {
     return this.percent
   }
 
+  /** Freezes a run or Listen on this instant. */
+  pause(): void {
+    if (this.pausedAt !== null || (this.laps.length === 0 && !this.demoPlaying)) return
+    this.pausedAt = this.clock.now()
+    this.releaseSound()
+    this.clearLamp()
+    this.emit()
+  }
+
+  /** Carries on from the paused instant: every time the run still depends on moves later by the pause. */
+  resume(): void {
+    if (this.pausedAt === null) return
+    const now = this.clock.now()
+    const held = now - this.pausedAt
+    this.pausedAt = null
+    this.resumedAt = now
+    for (const lap of this.laps) {
+      lap.clock.shift(held)
+      lap.openTime += held
+      if (lap.endTime !== null) lap.endTime += held
+      if (lap.prevLastTime !== null) lap.prevLastTime += held
+      if (lap.judge instanceof TimedJudge) lap.judge.retime((beat) => lap.clock.timeOf(beat))
+    }
+    const lap = this.current()
+    if (lap?.mode === 'timed') {
+      this.metronome.reset(lap.clock.beatAt(now), true)
+      if (this.accompanying) this.resetAccompaniment(lap)
+    }
+    if (this.demoPlaying) {
+      this.songClock.shift(held)
+      const beat = this.songClock.beatAt(now)
+      this.listenScheduler.reset(this.demoNotes, beat)
+      this.metronome.reset(beat, true)
+    }
+    this.publishExpected()
+    this.emit()
+  }
+
   /** Off, a beat light, or a beat light with clicks. Clicks start at the next pulse. */
   setMetronome(mode: MetronomeMode): void {
     if (mode === this.metronomeMode) return
@@ -479,7 +522,7 @@ export class GameEngine {
    */
   private changeSpeed(next: number, byUser: boolean): void {
     if (next === this.percent) return
-    const now = this.clock.now()
+    const now = this.pausedAt ?? this.clock.now()
     // A change at or after a lap end first creates the laps that are due.
     this.createDueLaps(now)
     this.percent = next
@@ -548,11 +591,13 @@ export class GameEngine {
 
   /** Scores one note-on event. Times are audio seconds; the event may arrive late. */
   handleEvent(event: NoteOnEvent): void {
-    if (this.laps.length === 0) return
+    // shortcut: a strike still being detected when Pause is pressed is dropped; queue it if that bites.
+    if (this.laps.length === 0 || this.pausedAt !== null) return
     // A lap that is due must exist before the event is routed, even if no frame has run since.
     this.createDueLaps(this.clock.now())
     const offset = event.source === 'keyboard' ? 0 : this.offsetSeconds()
     const corrected: NoteOnEvent = { ...event, time: event.time - offset }
+    if (corrected.time < this.resumedAt) return
     const lap = this.routeLap(corrected.time)
     if (!lap) return
     if (event.provisional) {
@@ -571,7 +616,7 @@ export class GameEngine {
 
   /** Finalizes notes that detection has now passed. Gaps are unknown, not missed. */
   handleProgress(progress: DetectionProgress): void {
-    if (this.laps.length === 0) return
+    if (this.laps.length === 0 || this.pausedAt !== null) return
     const offset = this.offsetSeconds()
     const until = progress.finalizedUntil - offset
     if (this.lastProgress !== null && until < this.lastProgress) return
@@ -683,6 +728,7 @@ export class GameEngine {
     this.t = timed ? lap.clock.beatAt(now) : lap.firstBeat - 1
     this.lastFrameMs = Number.NaN
     this.lastProgress = null
+    this.resumedAt = -Infinity
     this.lastScoreText = ''
     this.setScore('Get ready...')
     if (timed) this.metronome.reset(lap.clock.beatAt(now) - PAST_BEAT)
@@ -735,6 +781,7 @@ export class GameEngine {
   stopDemo(message?: string): void {
     if (!this.demoPlaying) return
     this.demoPlaying = false
+    this.pausedAt = null
     this.clearLamp()
     try {
       this.clock.releaseAll()
@@ -775,10 +822,11 @@ export class GameEngine {
       ? 0
       : Math.min(Math.max((frameMs - this.lastFrameMs) / 1000, 0), MAX_DISPLAY_STEP_S)
     this.lastFrameMs = frameMs
-    if (this.demoPlaying) this.tickDemo()
+    const running = this.pausedAt === null
+    if (running && this.demoPlaying) this.tickDemo()
     const lit = this.litKeys()
-    if (this.laps.length > 0) this.tickRun(dt)
-    this.updateLamp()
+    if (running && this.laps.length > 0) this.tickRun(dt)
+    if (running) this.updateLamp()
 
     this.syncScore(this.t)
     this.view?.update(this.t)
@@ -803,8 +851,23 @@ export class GameEngine {
     // Notes the cursor passes count as played (see syncScore); only the ones still sounding are kept.
     this.syncScore(this.t)
     this.demoSounding = this.demoSounding.filter((n) => this.t < n.s + n.d)
-    const done = this.loop !== null ? this.t >= this.demoEnd : this.t >= this.scoreEnd
-    if (done) this.stopDemo('Finished')
+    if (this.loop === null) {
+      if (this.t >= this.scoreEnd) this.stopDemo('Finished')
+    } else if (this.t >= this.demoEnd) this.repeatDemo(now)
+  }
+
+  /** Listen with a loop on goes round until it is stopped. */
+  private repeatDemo(now: number): void {
+    this.songClock.reset(this.songClock.timeOf(this.demoEnd), this.demoStart, this.bps())
+    this.listenScheduler.reset(this.demoNotes, this.demoStart)
+    this.metronome.reset(this.demoStart - PAST_BEAT)
+    this.demoCountIn = 0
+    this.t = this.songClock.beatAt(now)
+    this.demoSounding = []
+    for (const n of this.notes) n.state = 0
+    this.rebuildScore()
+    // Scheduled now, so the first beat of the new pass is not a frame late.
+    this.listenScheduler.tick(now, this.songClock, this.demoEnd)
   }
 
   /**
@@ -1240,6 +1303,7 @@ export class GameEngine {
     this.stopAccompaniment()
     this.clearLamp()
     if (this.laps.length === 0) return
+    this.pausedAt = null
     this.lastLog = this.buildLog(completed)
     this.laps = []
     this.lastProgress = null
@@ -1412,6 +1476,7 @@ export class GameEngine {
   getStatus(): EngineStatus {
     return {
       demoPlaying: this.demoPlaying,
+      paused: this.pausedAt !== null,
       playRunning: this.laps.length > 0,
       scoreText: this.lastScoreText,
       diagnostics: this.diagnostics,

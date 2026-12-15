@@ -409,6 +409,40 @@ describe('iPad layout', () => {
     await waitFor(() => expect(settings.open).toBe(false))
   })
 
+  it('keeps the beat light on the playing bar', () => {
+    const lamp = vi.spyOn(GameEngine.prototype, 'setBeatLamp')
+    const { container } = render(<Orpheus />)
+    const light = elementOf(container, '.controls > .beat-lamp')
+    expect(light.getAttribute('aria-hidden')).toBe('true')
+    expect(lamp).toHaveBeenLastCalledWith(light)
+    fireEvent.change(screen.getByLabelText(/Metronome/), { target: { value: 'off' } })
+    expect(light.hidden).toBe(true)
+  })
+
+  it('plays, pauses and resumes with Space, except on a control', async () => {
+    stubAudio()
+    render(<Orpheus />)
+    const play = await screen.findByRole('button', { name: 'Play' })
+    fireEvent.keyDown(screen.getByLabelText('Mode'), { code: 'Space' })
+    expect(play.textContent).toBe('Play')
+    fireEvent.keyDown(document.body, { code: 'Space' })
+    await screen.findByRole('button', { name: 'Stop' })
+    fireEvent.keyDown(document.body, { code: 'Space' })
+    await screen.findByRole('button', { name: 'Resume' })
+    fireEvent.keyDown(document.body, { code: 'Space' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await screen.findByRole('button', { name: 'Play' })
+
+    // A mouse press hands the focus back; a keyboard press keeps it.
+    const loop = screen.getByRole('button', { name: 'Loop' })
+    loop.focus()
+    fireEvent.click(loop)
+    expect(document.activeElement).toBe(loop)
+    fireEvent.click(loop, { detail: 1 })
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('keeps iPad accessibility rules', () => {
     const orpheus = readFileSync(resolve('src/ui/Orpheus.css'), 'utf8')
     const global = readFileSync(resolve('src/index.css'), 'utf8')

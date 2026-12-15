@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react'
 import type { MetronomeMode } from '../../game/metronome'
 import type { Mode } from '../../game/modes'
 
@@ -9,7 +8,6 @@ export interface TempoControlsProps {
   metronome: MetronomeMode
   mode: Mode
   disabled: boolean
-  lampRef: (el: HTMLElement | null) => void
   onSpeed: (percent: number) => void
   onMetronome: (mode: MetronomeMode) => void
 }
@@ -23,17 +21,9 @@ export function TempoControls({
   metronome,
   mode,
   disabled,
-  lampRef,
   onSpeed,
   onMetronome,
 }: TempoControlsProps) {
-  const lamp = useRef<HTMLSpanElement>(null)
-  // The parent drives the beat light; a ref callback would re-run on every render.
-  useEffect(() => {
-    lampRef(lamp.current)
-    return () => lampRef(null)
-  }, [lampRef])
-
   const waiting = mode === 'wait'
   return (
     <>
@@ -67,7 +57,6 @@ export function TempoControls({
       ) : (
         <span>Original tempo unknown</span>
       )}
-      <span className="beat-lamp" ref={lamp} aria-hidden="true" />
       <label className="field">
         Metronome
         <select
